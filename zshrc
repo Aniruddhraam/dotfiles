@@ -1289,6 +1289,16 @@ _upall_go() {
   print "go: $current -> $latest (~/sdk/$current and ~/go/bin/$current are no longer used)"
 }
 
+# Node.js and pnpm come from Vite+ (`vp`): its shims in ~/.local/share/vite-plus/bin are first on
+# PATH, and outside a project that picks its own versions they run the latest Node LTS and the
+# latest pnpm. This updates vp itself, then downloads those two when there are new releases.
+# /usr/bin/node is Fedora's separate package, which `dnf` updates.
+_upall_node() {
+  (( $+commands[vp] )) || return 0
+  command vp upgrade && command vp env install node@lts pnpm@latest || return 1
+  ( builtin cd -q ~ && print "node: $(node --version), pnpm: $(pnpm --version)" )
+}
+
 # Neovim runs TypeScript 7's native language server (`tsc --lsp`, see the tsgo config in
 # ~/.config/nvim/init.lua). pnpm's `tsc` is a Node script that execs the native binary from
 # @typescript/typescript-linux-x64, so that binary is linked as ~/.local/bin/tsgo and the server
@@ -1353,18 +1363,6 @@ _upall_duckdb() {
   curl -fsSL https://install.duckdb.org | sh
 }
 
-# `cs` is a GraalVM native image built with a Scala 3 library whose LazyVals still calls
-# sun.misc.Unsafe, so on JDK 24+ it prints a four-line "terminally deprecated" warning (JEP 498)
-# from inside the binary; nothing is missing, and no flag reaches a native image. The JVM launcher
-# next to it (`coursier`, same version, also an app `cs update` manages) reads JAVA_OPTS, so the
-# update runs through it with the warning switched off. Falls back to plain `cs update` without it.
-_upall_cs() {
-  (( $+commands[cs] )) || return 0
-  local launcher=${commands[cs]:h}/coursier
-  [[ -x $launcher ]] || launcher=${commands[cs]}
-  JAVA_OPTS="--sun-misc-unsafe-memory-access=allow $JAVA_OPTS" $launcher update
-}
-
 # Neovim plugins (lazy.nvim, which rewrites ~/.config/nvim/lazy-lock.json) and the Tree-sitter
 # parsers. nvim-treesitter's `build = ":TSUpdate"` starts the parser update asynchronously, so
 # headless Neovim would quit before it finishes; update() returns a task that is waited on instead.
@@ -1381,11 +1379,13 @@ _upall_nvim() {
 # pnpm records each global package with a caret range, and `pnpm update` stays inside it (for a
 # 0.x version, `^0.67.0` never leaves 0.67.x), so `--latest` is what moves them to new releases.
 # pnpm still skips versions published less than a day ago (its supply-chain release-age check).
+# `VP_PNPM_VERSION=latest` keeps a project's pinned pnpm out of it when upall runs inside one.
+# pnpm comes from Vite+, so `_upall_node` updates it and there is no `pnpm self-update` step.
 # gup rebuilds the Go tools for x86-64-v3 (AVX2, BMI2, FMA), which this CPU supports; that includes
 # Bazelisk (`go install github.com/bazelbuild/bazelisk@latest`, linked as ~/.local/bin/bazel).
-# `uv python upgrade` moves uv's own Pythons (3.14, which ty runs on) to their latest patch release;
-# `uv tool upgrade --all` doesn't. `uv tool upgrade --all` also updates ty, the Python language
-# server Neovim uses. `_upall_cs` updates the Coursier apps (scala, scala-cli, sbt, scalafmt, amm).
+# `uv python upgrade` moves uv's own Pythons to their latest patch release; `uv tool upgrade --all`
+# doesn't. The uv tools, including hf and ty (the Python language server Neovim uses), run on the
+# system Python, which `dnf` updates; `uv tool upgrade --all` updates the tools.
 # `antidote update` pulls antidote itself and every zsh plugin in ~/.zsh_plugins.txt.
 upall() {
   local step
@@ -1394,8 +1394,8 @@ upall() {
     'sudo dnf upgrade --refresh -y' \
     '_upall_go' \
     'GOAMD64=v3 gup update' \
-    'pnpm self-update' \
-    'pnpm update -g --latest oxfmt oxlint @oxc-node/cli typescript' \
+    '_upall_node' \
+    'VP_PNPM_VERSION=latest pnpm update -g --latest oxfmt oxlint @oxc-node/cli typescript' \
     '_upall_tsgo_link' \
     'rustup update' \
     'cargo install-update -a' \
@@ -1404,8 +1404,8 @@ upall() {
     'uv tool upgrade --all' \
     '_upall_black' \
     '_upall_duckdb' \
-    '_upall_cs' \
     'claude update' \
+    'opencode upgrade' \
     'codex update' \
     'antidote update' \
     '_upall_nvim' \
@@ -1460,3 +1460,9 @@ _cache_eval zoxide zoxide init zsh --cmd cd
 
 # Added by Antigravity CLI installer
 export PATH="$HOME/.local/bin:$PATH"
+
+# opencode
+export PATH=/home/aniruddh/.opencode/bin:$PATH
+
+# Vite+ bin (https://viteplus.dev)
+. "/home/aniruddh/.config/vite-plus/env"
