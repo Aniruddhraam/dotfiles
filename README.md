@@ -8,6 +8,7 @@ Two dotfiles in one repo: a Neovim setup (one `init.lua` plus a small terminal m
 | --- | --- |
 | `init.lua` | The Neovim configuration, split into numbered sections (see below) |
 | `lua/terminals.lua` | Numbered floating and split terminals (`<C-\>`, `:ToggleTerm`), built only on Neovim's API. It replaces toggleterm.nvim |
+| `lua/python_tools.lua` | Picks the Python type checkers and linters for each project (`:PythonTools` shows them) |
 | `after/ftplugin/python.lua` | Python buffer options (4-space indent, conform `formatexpr`) |
 | `after/indent/python.lua` | Python indentation that uses treesitter to ignore brackets and `#` inside strings and comments |
 | `shortcuts.md` | The shortcuts sheet that `?` opens as a read-only tab in any project |
@@ -62,7 +63,7 @@ Servers are enabled in section 3 and must be installed and on `PATH`. The config
 | --- | --- | --- |
 | TypeScript / JavaScript | `tsgo` (TypeScript 7's native server), `oxlint` | `oxfmt` |
 | CSS, HTML, JSON, YAML, Markdown | | `oxfmt` |
-| Python | `ty` | `ruff format`, or `black` when the project's pyproject.toml has `[tool.black]` |
+| Python | `ty` and `ruff`, or the checkers and linters the project configures | `ruff format`, or `black` when the project's pyproject.toml has `[tool.black]` |
 | C / C++ | `clangd` | `clang-format` |
 | Rust | `rust-analyzer` | `rustfmt` |
 | Go | `gopls` | `gofmt` |
@@ -73,6 +74,8 @@ Servers are enabled in section 3 and must be installed and on `PATH`. The config
 Format-on-save is on (via conform.nvim) and falls back to the LSP formatter. Formatter errors show up as diagnostics and quickfix entries. Use `:ConformErrors` or `<leader>ce` to review them.
 
 oxfmt follows the nearest formatting config between the file and its project root. That can be an oxfmt config (`.oxfmtrc.json`, `.oxfmtrc.jsonc`, `oxfmt.config.ts` and the other `oxfmt.config.*` variants) or a Prettier config (`.prettierrc*`, `prettier.config.*`, or a `"prettier"` key in `package.json`). Prettier configs are converted with oxfmt's own `--migrate=prettier` into a cache directory, so nothing is written to the project. Projects with neither use the global style in `formatters/oxfmt.json` (oxfmt's defaults: 2-space indent, double quotes, 100 columns). A project's `.editorconfig` still sets indentation, line width and line endings on top of the global style.
+
+In Python files, `ty` checks types and Ruff lints. A project that configures other tools gets those instead: mypy, pyright, basedpyright, pyrefly or zuban for types, flake8 or pylint for lint. The nearest folder with a config decides, tools come from the project's `.venv` before `PATH`, and `ty` still provides completion, hover and navigation. `:PythonTools` shows what a buffer uses. Run `:lsp restart` after changing a project's tools.
 
 Python formats with `ruff format`, whose default style is Black's (88 columns, double quotes, magic trailing commas). Projects that format with Black get `black` instead: going up from the file to the project root, the nearest folder that configures either formatter decides. `[tool.black]` in pyproject.toml picks black. `[tool.ruff.format]` in pyproject.toml, `[format]` in `ruff.toml`, or any other Ruff config picks Ruff, and an explicit Ruff format section wins over a leftover `[tool.black]` in the same file. Only the file's parent folders are checked, never other folders in the tree, and each config is reread only when it changes, so the check costs well under a millisecond. `:ConformInfo` shows which one a buffer uses. Black runs get 3 s before timing out instead of 1 s, since black needs about 0.8 s for a 3,000-line file.
 
@@ -437,7 +440,7 @@ uv tool install --python /usr/bin/python3 black
 uv tool install ty             # Python language server
 uv tool install jupytext
 uv tool install jupyter-core   # provides the `jupyter` command used for notebook upgrades
-uv tool install ruff           # default Python formatter (black covers [tool.black] projects)
+uv tool install ruff           # default Python formatter and linter (black formats [tool.black] projects)
 ```
 
 Update everything with `upall` (it runs `uv tool upgrade --all`). If `jupytext` is missing, the config falls back to `uvx jupytext` automatically.

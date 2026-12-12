@@ -1912,27 +1912,9 @@ require("lazy").setup({
       --   `[tool.black]` in pyproject.toml                                      -> Black
       --   any other Ruff config (`[tool.ruff…]`, ruff.toml, .ruff.toml)         -> Ruff
       -- The search only goes up, so pyproject.toml files elsewhere in the tree are never read, and
-      -- each config's table headers are cached until the file changes.
-      local toml_cache = {}
-
-      --- Table headers in a TOML file (e.g. `tool.black`), or nil when the file is missing.
-      ---@param path string
-      ---@return table<string, true>?
-      local function toml_headers(path)
-        local stat = vim.uv.fs_stat(path)
-        if not stat then return nil end
-        local key = stat.mtime.sec .. "." .. stat.mtime.nsec .. ":" .. stat.size
-        local cached = toml_cache[path]
-        if cached and cached.key == key then return cached.headers end
-        local headers = {}
-        local ok, lines = pcall(vim.fn.readfile, path)
-        for _, line in ipairs(ok and lines or {}) do
-          local header = line:match("^%s*%[%s*([%w_.-]+)%s*%]")
-          if header then headers[header] = true end
-        end
-        toml_cache[path] = { key = key, headers = headers }
-        return headers
-      end
+      -- each config's table headers are cached until the file changes (shared with the type
+      -- checker and linter choice in lua/python_tools.lua).
+      local toml_headers = require("python_tools").config_headers
 
       --- Conform formatter name for a Python file: "black" or "ruff_format".
       ---@param filename string Absolute path of the file being formatted
@@ -2879,7 +2861,16 @@ vim.lsp.config("clangd", {
   root_markers = { "compile_commands.json", "compile_flags.txt", ".clangd", ".git" },
 })
 -- Python: ty (Astral's type checker and language server, a native binary installed with
--- `uv tool install ty` and updated by `upall`). It finds the project's .venv by itself.
+-- `uv tool install ty` and updated by `upall`) gives completion, hover, navigation and renames in
+-- every Python file, and finds the project's .venv by itself. Type errors are ty's and lint is
+-- Ruff's, unless the project configures other type checkers (mypy, pyright, basedpyright,
+-- pyrefly, zuban) or linters (flake8, pylint). lua/python_tools.lua picks them per project and
+-- runs them from the project's .venv; `:PythonTools` shows what a buffer uses. The servers below
+-- only start where it picks them, and ty's type errors are switched off where another checker
+-- takes over. That is decided when a server starts, so `:lsp restart` after changing a project's
+-- tools.
+local python_tools = require("python_tools")
+
 vim.lsp.config("ty", {
   cmd = { "ty", "server" },
   filetypes = { "python" },
@@ -2891,7 +2882,47 @@ vim.lsp.config("ty", {
       completions = { autoImport = false },
     },
   },
+  before_init = function(_, config)
+    if not python_tools.ty_checks(config.root_dir) then config.settings.ty.diagnosticMode = "off" end
+  end,
 })
+
+-- Diagnostics-only Python servers: `diagnostics_only` removes their completion, hover and
+-- navigation, so those come once, from ty. Their code actions stay (Ruff's fixes, ignore comments).
+vim.lsp.config("ruff", {
+  cmd = python_tools.cmd("ruff", { "server" }),
+  filetypes = { "python" },
+  root_dir = python_tools.root_dir("ruff"),
+  on_init = python_tools.diagnostics_only,
+})
+for _, name in ipairs({ "pyright", "basedpyright" }) do
+  vim.lsp.config(name, {
+    cmd = python_tools.cmd(name, { "--stdio" }),
+    filetypes = { "python" },
+    root_dir = python_tools.root_dir(name),
+    -- Not `disableLanguageServices`: pyright then answers diagnostic pulls with nothing.
+    settings = { [name] = { disableOrganizeImports = true } },
+    -- Push diagnostics. With pull, the errors of a file opened as Neovim starts (`nvim m.py`)
+    -- often never arrived: 5 of 6 test runs, against 6 of 6 in about 1.2 s pushed.
+    before_init = function(params) params.capabilities.textDocument.diagnostic = nil end,
+    on_init = python_tools.diagnostics_only,
+  })
+end
+vim.lsp.config("pyrefly", {
+  cmd = python_tools.cmd("pyrefly", { "lsp" }),
+  filetypes = { "python" },
+  root_dir = python_tools.root_dir("pyrefly"),
+  settings = { python = { pyrefly = { disableLanguageServices = true } } },
+  on_init = python_tools.diagnostics_only,
+})
+vim.lsp.config("zuban", {
+  cmd = python_tools.cmd("zuban", { "server" }),
+  filetypes = { "python" },
+  root_dir = python_tools.root_dir("zuban"),
+  on_init = python_tools.diagnostics_only,
+})
+-- mypy, flake8 and pylint have no language server: check on open and after each save.
+python_tools.setup()
 -- Rust (rust-analyzer). `cargo.features = "all"` replaces the legacy `cargo.allFeatures` key.
 -- `cargo.targetDir = true` gives its check runs their own target directory (target/rust-analyzer),
 -- so they no longer wait on, or invalidate, the Cargo build lock of `cargo build` / `cargo run`.
@@ -3032,6 +3063,7 @@ vim.lsp.enable("tsgo")
 vim.lsp.enable("oxlint")
 vim.lsp.enable("clangd")
 vim.lsp.enable("ty")
+vim.lsp.enable({ "ruff", "pyright", "basedpyright", "pyrefly", "zuban" })
 vim.lsp.enable("rust_analyzer")
 vim.lsp.enable("gopls")
 -- jdtls isn't always installed; enabling it anyway logs a failed start for every Java buffer.
@@ -3210,9 +3242,9 @@ end
 -- and taplo answer instantly), and none appear mid-insert.
 local CHECK_DELAY_MS = 300
 local CHECK_TIMEOUT_MS = 6000
--- rust-analyzer publishes only after cargo check, which it already reports itself. ty re-checks
--- on every edit, so its indicator would flash constantly.
-local CHECK_SKIP = { rust_analyzer = true, ty = true }
+-- rust-analyzer publishes only after cargo check, which it already reports itself. ty and the other
+-- Python type checkers re-check on every edit, so their indicator would flash constantly.
+local CHECK_SKIP = { rust_analyzer = true, ty = true, pyright = true, basedpyright = true, pyrefly = true, zuban = true }
 local lsp_checks = {} ---@type table<string, table>
 local lsp_published = {} ---@type table<string, boolean> push server has published for this buffer
 local lsp_answers = {} ---@type table<integer, boolean> push server has answered an edit with a publish
