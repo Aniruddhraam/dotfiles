@@ -2926,28 +2926,76 @@ python_tools.setup()
 -- Rust (rust-analyzer). `cargo.features = "all"` replaces the legacy `cargo.allFeatures` key.
 -- `cargo.targetDir = true` gives its check runs their own target directory (target/rust-analyzer),
 -- so they no longer wait on, or invalidate, the Cargo build lock of `cargo build` / `cargo run`.
+-- `check.workspace = true` is rust-analyzer's default, spelled out: saving library code checks the
+-- whole workspace, so the crates that use the saved one get their errors too.
 --
+-- One server per Cargo workspace. A server loads the whole workspace (2+ GB on a large one), and
+-- Neovim reuses a server only for the exact same root, so the root is the workspace root from
+-- `cargo locate-project --workspace` rather than the nearest Cargo.toml. The member crates of a
+-- workspace then share one server and one cargo check. A file outside any Cargo workspace falls
+-- back to the nearest Cargo.toml, rust-project.json or .git, as before. Dependency and std sources
+-- (go-to-definition into ~/.cargo/registry, ~/.cargo/git or the rustup toolchains) join the
+-- server of the Rust buffer entered last instead of starting one of their own.
+local rust_library_dirs = vim.tbl_map(vim.fs.normalize, {
+  (vim.env.CARGO_HOME or "~/.cargo") .. "/registry/src",
+  (vim.env.CARGO_HOME or "~/.cargo") .. "/git/checkouts",
+  (vim.env.RUSTUP_HOME or "~/.rustup") .. "/toolchains",
+})
+local rust_last_root ---@type string? root of the server of the Rust buffer entered last
+
+local function rust_root_dir(bufnr, on_dir)
+  local file = vim.fs.normalize(vim.api.nvim_buf_get_name(bufnr))
+  if vim.iter(rust_library_dirs):any(function(dir) return vim.fs.relpath(dir, file) ~= nil end) then
+    local clients = vim.lsp.get_clients({ name = "rust_analyzer" })
+    local client = vim.iter(clients):find(function(c) return c.root_dir == rust_last_root end)
+      or clients[#clients]
+    if client then return on_dir(client.root_dir) end
+  end
+  local fallback = vim.fs.root(bufnr, { "Cargo.toml", "rust-project.json", ".git" })
+  local dir = vim.fs.dirname(file)
+  if not vim.uv.fs_stat(dir) then return on_dir(fallback) end
+  -- About 30 ms, run in the background. The callback runs in a fast event, so the start (which
+  -- needs the API) waits for the main loop and skips a buffer wiped in the meantime.
+  local ok = pcall(vim.system, { "cargo", "locate-project", "--workspace", "--message-format", "plain" },
+    { cwd = dir, text = true }, function(out)
+      local manifest = out.code == 0 and vim.trim(out.stdout) or ""
+      local root = manifest ~= "" and vim.fs.dirname(manifest) or fallback
+      vim.schedule(function()
+        if vim.api.nvim_buf_is_valid(bufnr) then on_dir(root) end
+      end)
+    end)
+  if not ok then on_dir(fallback) end
+end
+
+vim.api.nvim_create_autocmd({ "BufEnter", "LspAttach" }, {
+  group = vim.api.nvim_create_augroup("rust_last_root", { clear = true }),
+  callback = function(ev)
+    if ev.buf ~= vim.api.nvim_get_current_buf() then return end
+    local client = vim.lsp.get_clients({ bufnr = ev.buf, name = "rust_analyzer" })[1]
+    if client then rust_last_root = client.root_dir end
+  end,
+})
+
 -- A .rs file that no `mod` declaration reaches yet gets rust-analyzer's "unlinked-file" warning
 -- and no analysis. When that warning arrives, the file is added to `linkedProjects` as a
 -- standalone file, so it gets type checking, completion and hover against std (its `crate::`
 -- paths and the crate's dependencies stay unresolved until it is declared with `mod`). Setting
 -- `linkedProjects` turns off rust-analyzer's own project discovery, so the projects it would have
--- found (Cargo.toml / rust-project.json in the root and one directory down, as it searches)
--- are listed too, plus the manifest nearest the file.
+-- found are listed too: the root's Cargo.toml / rust-project.json, or when the root has neither
+-- (a .git root), those one directory down, as rust-analyzer searches.
+local function rust_manifests_in(dir)
+  return vim.iter({ "Cargo.toml", "rust-project.json" })
+    :map(function(name) return vim.fs.joinpath(dir, name) end)
+    :filter(function(path) return vim.uv.fs_stat(path) ~= nil end)
+    :totable()
+end
+
 local function rust_project_manifests(root)
-  local manifests, seen = {}, {}
-  local function add(path)
-    if path and not seen[path] and vim.uv.fs_stat(path) then
-      seen[path] = true
-      table.insert(manifests, path)
-    end
-  end
-  for _, name in ipairs({ "Cargo.toml", "rust-project.json" }) do
-    add(vim.fs.joinpath(root, name))
-    for child, kind in vim.fs.dir(root) do
-      if kind == "directory" and child ~= "target" and child:sub(1, 1) ~= "." then
-        add(vim.fs.joinpath(root, child, name))
-      end
+  local manifests = rust_manifests_in(root)
+  if #manifests > 0 then return manifests end
+  for child, kind in vim.fs.dir(root) do
+    if kind == "directory" and child ~= "target" and child:sub(1, 1) ~= "." then
+      vim.list_extend(manifests, rust_manifests_in(vim.fs.joinpath(root, child)))
     end
   end
   return manifests
@@ -2956,11 +3004,11 @@ end
 vim.lsp.config("rust_analyzer", {
   cmd = { "rust-analyzer" },
   filetypes = { "rust" },
-  root_markers = { "Cargo.toml", "rust-project.json", ".git" },
+  root_dir = rust_root_dir,
   settings = {
     ["rust-analyzer"] = {
       checkOnSave = true,
-      check = { command = "check" },
+      check = { command = "check", workspace = true },
       cargo = { features = "all", targetDir = true },
     },
   },
@@ -2977,7 +3025,12 @@ vim.api.nvim_create_autocmd("DiagnosticChanged", {
     local file = vim.api.nvim_buf_get_name(ev.buf)
     local ra = client.settings["rust-analyzer"]
     ra.linkedProjects = ra.linkedProjects or rust_project_manifests(client.root_dir)
-    local nearest = vim.fs.find({ "Cargo.toml", "rust-project.json" }, { upward = true, path = vim.fs.dirname(file) })[1]
+    -- A root with a manifest of its own is a whole workspace and already covers the manifest
+    -- nearest the file. Listing a member's Cargo.toml next to it would load the workspace twice
+    -- (rust-analyzer keys a workspace by the manifest it was loaded from).
+    local nearest = #rust_manifests_in(client.root_dir) == 0
+      and vim.fs.find({ "Cargo.toml", "rust-project.json" }, { upward = true, path = vim.fs.dirname(file) })[1]
+      or nil
     local changed = false
     for _, path in ipairs(nearest and { nearest, file } or { file }) do
       if not vim.list_contains(ra.linkedProjects, path) then
