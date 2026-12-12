@@ -9,6 +9,7 @@
 -- file on first use.
 
 local api, fn = vim.api, vim.fn
+local nonnil = vim.nonnil or vim.F.if_nil -- vim.nonnil is 0.13+
 
 local M = {}
 
@@ -123,9 +124,9 @@ function M.new(opts)
     display_name = opts.display_name,
     hidden = hidden,
     float_opts = vim.tbl_deep_extend("keep", opts.float_opts or {}, config.float_opts),
-    close_on_exit = vim.F.if_nil(opts.close_on_exit, config.close_on_exit),
-    auto_scroll = vim.F.if_nil(opts.auto_scroll, config.auto_scroll),
-    on_open = vim.F.if_nil(opts.on_open, config.on_open),
+    close_on_exit = nonnil(opts.close_on_exit, config.close_on_exit),
+    auto_scroll = nonnil(opts.auto_scroll, config.auto_scroll),
+    on_open = nonnil(opts.on_open, config.on_open),
     on_close = opts.on_close,
     on_exit = opts.on_exit,
     mode = "?",

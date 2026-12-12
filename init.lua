@@ -3295,6 +3295,8 @@ vim.api.nvim_create_autocmd("LspRequest", {
   end,
 })
 
+local uri_to_bufnr = vim.uri and vim.uri.to_buf or vim.uri_to_bufnr -- vim.uri.to_buf is 0.13+
+
 vim.api.nvim_create_autocmd("LspNotify", {
   group = progress_group,
   callback = function(ev)
@@ -3305,7 +3307,7 @@ vim.api.nvim_create_autocmd("LspNotify", {
     if client:supports_method("textDocument/diagnostic") then return end
     local uri = vim.tbl_get(ev.data, "params", "textDocument", "uri")
     if not uri then return end
-    local buf = vim.uri_to_bufnr(uri)
+    local buf = uri_to_bufnr(uri)
     if lsp_published[check_key(client.id, buf)] then begin_check(client.id, buf) end
   end,
 })
@@ -3313,7 +3315,7 @@ vim.api.nvim_create_autocmd("LspNotify", {
 local publish_diagnostics = vim.lsp.handlers["textDocument/publishDiagnostics"]
 vim.lsp.handlers["textDocument/publishDiagnostics"] = function(err, result, ctx, ...)
   if result and result.uri then
-    local key = check_key(ctx.client_id, vim.uri_to_bufnr(result.uri))
+    local key = check_key(ctx.client_id, uri_to_bufnr(result.uri))
     lsp_published[key] = true
     if lsp_checks[key] then lsp_answers[ctx.client_id] = true end
     end_check(key, true)
@@ -3456,7 +3458,7 @@ vim.diagnostic.config({
 
 vim.api.nvim_create_autocmd("TextYankPost", {
   group = vim.api.nvim_create_augroup("YankHighlight", { clear = true }),
-  callback = function() vim.hl.on_yank({ timeout = 150 }) end,
+  callback = function() (vim.hl.hl_op or vim.hl.on_yank)({ timeout = 150 }) end, -- hl_op is 0.13+
 })
 
 -- Buffers where idle and focus autocmds (diagnostic float, checktime) must not run.
