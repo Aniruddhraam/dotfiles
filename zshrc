@@ -1165,6 +1165,7 @@ esac
 # Captive networks (e.g. university Wi-Fi login) block encrypted DNS traffic until you
 # authenticate, so nothing resolves and the login portal can't load. Workflow:
 #   dnsplain   -> point resolv.conf at the DHCP-provided DNS, then open http://neverssl.com
+#                 (portal-mode does both: it opens neverssl.com in the browser by itself)
 #   dnssecure  -> after logging in, go back to encrypted DNS (old name dnsodoh still works)
 #   dnsstatus  -> show which mode is active and test a lookup
 # dnscrypt-proxy keeps running in both modes; only /etc/resolv.conf changes.
@@ -1230,8 +1231,17 @@ dnsstatus() {
   dig +noall +answer +stats example.com | awk '/IN/{print "  " $0} /Query time/{print "  " $0}'
 }
 
-# Friendlier names for the two modes above
-portal-mode() { dnsplain; }   # plain DHCP DNS, for captive-portal login
+# Friendlier names for the two modes above.
+# portal-mode: plain DHCP DNS for captive-portal login, then opens http://neverssl.com in the
+# default browser after 1 s (in the background, so the prompt returns at once). Plain http is
+# what lets the portal intercept the page and show its login form. Skipped without a display (SSH/TTY).
+portal-mode() {
+  dnsplain || return
+  if [[ -n $DISPLAY || -n $WAYLAND_DISPLAY ]]; then
+    echo "    Opening http://neverssl.com in your browser..."
+    ( sleep 1; xdg-open http://neverssl.com ) &>/dev/null &!
+  fi
+}
 secure-mode() { dnssecure; }  # back to encrypted DNS (Cloudflare DoH) via dnscrypt-proxy
 
 # uv: `uv add <pkg>` outside any project first creates a bare pyproject.toml (no git repo,
