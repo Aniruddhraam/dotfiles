@@ -2542,12 +2542,16 @@ require("lazy").setup({
       local group = vim.api.nvim_create_augroup("LualineEventRefresh", { clear = true })
       vim.api.nvim_create_autocmd({
         "ModeChanged", "BufEnter", "WinEnter", "WinClosed", "CursorMoved", "CursorMovedI",
-        "BufWritePost", "BufModifiedSet", "FileType", "DiagnosticChanged", "DirChanged",
+        "BufWritePost", "FileType", "DiagnosticChanged", "DirChanged",
         "FocusGained", "VimResized", "SessionLoadPost", "FileChangedShellPost",
       }, { group = group, callback = refresh_statusline })
       vim.api.nvim_create_autocmd("OptionSet", {
-        group = group, pattern = { "fileformat", "fileencoding", "readonly" }, callback = refresh_statusline,
+        group = group, pattern = { "modified", "fileformat", "fileencoding", "readonly" }, callback = refresh_statusline,
       })
+      -- Before 0.13, edits report 'modified' through BufModifiedSet instead.
+      if vim.fn.exists("##BufModifiedSet") == 1 then
+        vim.api.nvim_create_autocmd("BufModifiedSet", { group = group, callback = refresh_statusline })
+      end
       vim.api.nvim_create_autocmd("User", { group = group, pattern = "GitSignsUpdate", callback = refresh_statusline })
     end,
   },
