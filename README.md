@@ -10,6 +10,7 @@ Two dotfiles in one repo: a Neovim setup (one `init.lua` plus a small terminal m
 | `lua/terminals.lua` | Numbered floating and split terminals (`<C-\>`, `:ToggleTerm`), built only on Neovim's API. It replaces toggleterm.nvim |
 | `lua/python_tools.lua` | Picks the Python type checkers and linters for each project (`:PythonTools` shows them) |
 | `after/ftplugin/python.lua` | Python buffer options (4-space indent, conform `formatexpr`) |
+| `after/ftplugin/rust.lua` | Rust buffer options (a comment after code is not carried onto the next line) |
 | `after/indent/python.lua` | Python indentation that uses treesitter to ignore brackets and `#` inside strings and comments |
 | `shortcuts.md` | The shortcuts sheet that `?` opens as a read-only tab in any project |
 | `formatters/oxfmt.json` | Global oxfmt style, used when a project has no oxfmt or Prettier config |
@@ -104,6 +105,7 @@ Most plugins load lazily, on a command, key, filetype, or `VeryLazy`. `image.nvi
 - **Tool progress.** Work that never arrives as LSP progress shows in the bottom-right corner in the same style: formatter runs (black, oxfmt, rustfmt and the rest), slow diagnostic re-checks after an edit (such as texlab's), jupytext and LibreOffice conversions, NvimTree background deletes, and lazy.nvim's update check.
 - **Notebooks.** `.ipynb` files open as `py:percent` scripts through jupytext and are converted back on save. Molten runs cells inline.
 - **Python indentation.** Enter indents like Vim's own Python indent: one level after a colon, a hanging indent inside brackets, and a dedent after `return`, `pass`, `break`, `continue` and `raise`. Brackets and `#` inside strings and comments are ignored, including in a docstring that is not closed yet, so `if c == "(":` no longer pushes the next line under the `(`.
+- **Rust comments.** Enter or `o` on a line that ends in a comment, such as `println!("hi"); // note`, starts a normal line at the code's indent instead of another `//` under the first one. Lines that start with `//`, `///` or `//!` still continue the comment.
 - **PDF and Word documents.** PDFs render page by page inside the buffer through the Kitty graphics protocol: `j`/`k` scroll, `h`/`l` pan, `+`/`-` zoom, `0` fits the width, `{n}G` jumps to a page and `q` closes. A `.docx` file offers to convert to PDF with LibreOffice for the same preview, or to open in the OS viewer. This needs a terminal that supports the Kitty graphics protocol, such as Ghostty.
 - **Binary and large files.** Known binary types open in the OS viewer, and data files (parquet and similar) show a text preview. Unknown binaries are refused after a NUL-byte check. Files over 2 MB skip syntax, treesitter and LSP.
 - **External changes.** Files changed or deleted on disk are detected on focus, buffer switch and idle, without the blocking E211 prompt.
