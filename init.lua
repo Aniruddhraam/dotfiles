@@ -1294,45 +1294,56 @@ require("lazy").setup({
         return nil
       end
 
-      --- Move a file or directory to the system trash asynchronously, in the background.
+      --- Move a file or directory to the system trash asynchronously inside a vim.async task.
+      ---@async
       ---@param target_path string Path to trash
-      ---@param on_done? fun(success: boolean) Called when the move finishes
-      local function async_delete_single(target_path, on_done)
-        if not target_path or target_path == "" then return end
+      ---@return boolean success
+      local function delete_single_async(target_path)
+        if not target_path or target_path == "" then return false end
         local is_dir = vim.fn.isdirectory(target_path) == 1
         local cmd = trash_command(target_path, is_dir)
 
         if not cmd then
           vim.notify("No trash tool found (install glib's `gio` or `trash-cli`); nothing was deleted.", vim.log.levels.ERROR, { title = "Async Delete" })
-          if on_done then on_done(false) end
-          return
+          return false
         end
 
         local name = vim.fn.fnamemodify(target_path, ":t")
         if name == "" then name = target_path end
 
         local progress = _G.Tool_Progress.start({ client = vim.fn.fnamemodify(cmd[1], ":t:r"), title = "Trashing", message = name })
+        local ok, obj = vim.async.pawait(3, vim.system, cmd, {})
+        vim.async.await(vim.schedule)
 
-        vim.system(cmd, {}, function(obj)
-          vim.schedule(function()
-            if obj.code == 0 then
-              progress:finish({ title = "Trashed " .. name })
-              -- Wipe any open buffers for the deleted path.
-              for _, buf in ipairs(vim.api.nvim_list_bufs()) do
-                if vim.api.nvim_buf_is_valid(buf) then
-                  local buf_name = vim.api.nvim_buf_get_name(buf)
-                  if buf_name ~= "" and (buf_name == target_path or (is_win and buf_name:lower() == target_path:lower())) then
-                    safe_delete_buffer(buf, true)
-                  end
-                end
+        if ok and obj.code == 0 then
+          progress:finish({ title = "Trashed " .. name })
+          -- Wipe any open buffers for the deleted path.
+          for _, buf in ipairs(vim.api.nvim_list_bufs()) do
+            if vim.api.nvim_buf_is_valid(buf) then
+              local buf_name = vim.api.nvim_buf_get_name(buf)
+              if buf_name ~= "" and (buf_name == target_path or (is_win and buf_name:lower() == target_path:lower())) then
+                safe_delete_buffer(buf, true)
               end
-            else
-              progress:fail({ title = "Trash failed: " .. name })
-              local err = (obj.stderr and obj.stderr ~= "") and obj.stderr or ("Exit code " .. tostring(obj.code))
-              vim.notify(string.format("Failed to trash '%s': %s", name, vim.trim(err)), vim.log.levels.ERROR, { title = "Async Delete" })
             end
-            if on_done then on_done(obj.code == 0) end
-          end)
+          end
+          return true
+        end
+
+        progress:fail({ title = "Trash failed: " .. name })
+        local err = ok and ((obj.stderr and obj.stderr ~= "") and obj.stderr or ("Exit code " .. tostring(obj.code))) or tostring(obj)
+        vim.notify(string.format("Failed to trash '%s': %s", name, vim.trim(err)), vim.log.levels.ERROR, { title = "Async Delete" })
+        return false
+      end
+
+      --- Move a file or directory to the system trash asynchronously, in the background.
+      ---@param target_path string Path to trash
+      ---@param on_done? fun(success: boolean) Called when the move finishes
+      local function async_delete_single(target_path, on_done)
+        if not target_path or target_path == "" then return end
+        return vim.async.run(function()
+          local success = delete_single_async(target_path)
+          if on_done then on_done(success) end
+          return success
         end)
       end
 
@@ -1341,19 +1352,23 @@ require("lazy").setup({
       ---@param on_done? fun(all_success: boolean) Called when every delete has finished
       local function async_delete_multiple(paths, on_done)
         if not paths or #paths == 0 then return end
-        local total = #paths
-        local completed = 0
-        local has_error = false
-
-        for _, p in ipairs(paths) do
-          async_delete_single(p, function(success)
-            completed = completed + 1
-            if not success then has_error = true end
-            if completed == total and on_done then
-              on_done(not has_error)
-            end
-          end)
-        end
+        return vim.async.run(function()
+          local tasks = {}
+          for _, p in ipairs(paths) do
+            table.insert(tasks, vim.async.run(delete_single_async, p))
+          end
+          local all_success = true
+          local next_task = vim.async.iter(tasks)
+          while true do
+            local task = next_task()
+            if not task then break end
+            local ok, success = vim.async.pawait(task)
+            if not ok or not success then all_success = false end
+          end
+          if vim.in_fast_event() then vim.async.await(vim.schedule) end
+          if on_done then on_done(all_success) end
+          return all_success
+        end)
       end
 
       -- Expose the delete helpers globally so other sections of this config can call them.
@@ -1681,7 +1696,7 @@ require("lazy").setup({
             vim.notify("File already exists: " .. path, vim.log.levels.WARN, { title = "Explorer" })
             return
           end
-          vim.fn.mkdir(dir, "p")
+          vim.fs.mkdir(dir, { parents = true })
           if is_file then
             local f = io.open(path, "w")
             if f then f:close() end
@@ -2523,7 +2538,7 @@ require("lazy").setup({
         local key = path .. ":" .. src_mtime
         if prettier_failures[key] then return nil end
 
-        vim.fn.mkdir(dir, "p")
+        vim.fs.mkdir(dir, { parents = true })
         for _, name in ipairs({ vim.fs.basename(path), ".prettierignore" }) do
           local target, link = vim.fs.dirname(path) .. "/" .. name, dir .. "/" .. name
           vim.uv.fs_unlink(link)
@@ -2696,7 +2711,7 @@ require("lazy").setup({
       end
 
       -- Use conform for `gq` formatting.
-      vim.o.formatexpr = "v:lua.require'conform'.formatexpr()"
+      vim.o.formatexpr = conform.formatexpr
 
       -- Interactive navigation inside the `:ConformInfo` floating window.
       vim.api.nvim_create_autocmd("FileType", {
@@ -3609,15 +3624,16 @@ local rust_library_dirs = vim.tbl_map(vim.fs.normalize, {
 })
 local rust_last_root ---@type string? root of the server of the Rust buffer entered last
 
+local function is_rust_library(bufnr)
+  local file = vim.fs.normalize(vim.api.nvim_buf_get_name(bufnr))
+  return vim.iter(rust_library_dirs):any(function(dir) return vim.fs.relpath(dir, file) ~= nil end)
+end
+
 local function rust_root_dir(bufnr, on_dir)
   local file = vim.fs.normalize(vim.api.nvim_buf_get_name(bufnr))
-  if vim.iter(rust_library_dirs):any(function(dir) return vim.fs.relpath(dir, file) ~= nil end) then
-    local clients = vim.lsp.get_clients({ name = "rust_analyzer" })
-    local client = vim.iter(clients):find(function(c) return c.root_dir == rust_last_root end)
-      or clients[#clients]
-    if client then return on_dir(client.root_dir) end
-  end
   local fallback = vim.fs.root(bufnr, { "Cargo.toml", "rust-project.json", ".git" })
+  -- Dependency and std sources reuse an existing workspace client via rust_reuse_client().
+  if is_rust_library(bufnr) then return on_dir(fallback) end
   local dir = vim.fs.dirname(file)
   if not vim.uv.fs_stat(dir) then return on_dir(fallback) end
   -- About 30 ms, run in the background. The callback runs in a fast event, so the start (which
@@ -3631,6 +3647,19 @@ local function rust_root_dir(bufnr, on_dir)
       end)
     end)
   if not ok then on_dir(fallback) end
+end
+
+local function rust_reuse_client(client, config, bufnr)
+  if client.name ~= config.name or client:is_stopped() then return false end
+  if is_rust_library(bufnr) then
+    if rust_last_root then
+      local has_last = vim.iter(vim.lsp.get_clients({ name = "rust_analyzer" }))
+        :any(function(c) return not c:is_stopped() and c.root_dir == rust_last_root end)
+      if has_last then return client.root_dir == rust_last_root end
+    end
+    return true
+  end
+  return client.root_dir == config.root_dir
 end
 
 vim.api.nvim_create_autocmd({ "BufEnter", "LspAttach" }, {
@@ -3671,6 +3700,7 @@ vim.lsp.config("rust_analyzer", {
   cmd = { "rust-analyzer" },
   filetypes = { "rust" },
   root_dir = rust_root_dir,
+  reuse_client = rust_reuse_client,
   settings = {
     ["rust-analyzer"] = {
       checkOnSave = true,
@@ -3809,10 +3839,7 @@ vim.api.nvim_create_autocmd("LspAttach", {
       vim.schedule(function() vim.lsp.buf_detach_client(bufnr, args.data.client_id) end)
       return
     end
-    local opts = { buf = bufnr, silent = true }
-
-    vim.keymap.set("n", "gd", vim.lsp.buf.definition, opts)
-    vim.keymap.set("n", "<C-]>", vim.lsp.buf.definition, { buf = bufnr, silent = true, desc = "LSP Go to Definition" })
+    vim.keymap.set("n", { "gd", "<C-]>" }, vim.lsp.buf.definition, { buf = bufnr, silent = true, desc = "LSP Go to Definition" })
 
     local function show_references()
       local ok, fzf = pcall(require, "fzf-lua")
@@ -3825,8 +3852,7 @@ vim.api.nvim_create_autocmd("LspAttach", {
     end
 
     vim.keymap.set("n", "gr", show_references, { buf = bufnr, silent = true, desc = "LSP Go to References (fzf-lua)" })
-    vim.keymap.set("n", "gh", vim.lsp.buf.hover, { buf = bufnr, silent = true, desc = "LSP Hover Documentation" })
-    vim.keymap.set("n", "<leader>k", vim.lsp.buf.hover, { buf = bufnr, silent = true, desc = "LSP Hover Documentation" })
+    vim.keymap.set("n", { "gh", "<leader>k" }, vim.lsp.buf.hover, { buf = bufnr, silent = true, desc = "LSP Hover Documentation" })
     vim.keymap.set("n", "<leader>ca", vim.lsp.buf.code_action, { buf = bufnr, silent = true, desc = "Code Action" })
     vim.keymap.set("n", "<leader>rn", vim.lsp.buf.rename, { buf = bufnr, silent = true, desc = "Rename Symbol" })
   end,
@@ -4456,7 +4482,7 @@ local function refresh_pruned_queries()
     if file then file:close() end
     local pruned = src and not query_inherits(src) and prune_injections(src)
     if pruned and pruned ~= src and pcall(vim.treesitter.query.parse, lang, pruned) then
-      vim.fn.mkdir(vim.fs.dirname(out_path), "p")
+      vim.fs.mkdir(vim.fs.dirname(out_path), { parents = true })
       file = assert(io.open(out_path, "w"))
       file:write(pruned)
       file:close()
@@ -4470,7 +4496,7 @@ local function refresh_pruned_queries()
       vim.uv.fs_unlink(PRUNED_QUERY_DIR .. "/queries/" .. name .. "/injections.scm")
     end
   end
-  vim.fn.mkdir(PRUNED_QUERY_DIR, "p")
+  vim.fs.mkdir(PRUNED_QUERY_DIR, { parents = true })
   file = assert(io.open(stamp_path, "w"))
   file:write(stamp)
   file:close()
@@ -4612,30 +4638,43 @@ vim.api.nvim_create_autocmd({ "BufReadCmd" }, {
           prompt = "[Jupytext Error] Format version incompatible.\nPress ENTER to run nbconvert, ESC to cancel:",
         }, function(choice, idx)
           if idx == 1 then
-            local conv_cmd = get_nbconvert_cmd(file)
-            local upgrade = Tool_Progress.start({ client = "nbconvert", title = "Upgrading to nbformat 4", message = fname })
-            local conv_code, conv_out, conv_err = run_sync(conv_cmd)
-            if conv_code == 0 then
-              upgrade:finish({ title = "Upgraded " .. fname .. " to nbformat 4" })
-              local retry_cmd = get_jupytext_cmd({ "--to", "py:percent", "--output", "-", file })
-              local retry = Tool_Progress.start({ client = "jupytext", title = "Converting", message = fname })
-              local retry_code, retry_out, retry_err = run_sync(retry_cmd)
-              if retry_code == 0 and retry_out ~= "" then
-                retry:finish({ title = "Converted " .. fname })
-                local lines = vim.split(retry_out, "\n", { trimempty = false })
-                if vim.api.nvim_buf_is_valid(args.buf) then
-                  vim.api.nvim_buf_set_lines(args.buf, 0, -1, false, lines)
-                  vim.bo[args.buf].filetype = "python"
-                  vim.bo[args.buf].modified = false
+            -- This runs after BufReadCmd has already returned, so the upgrade and retry can run
+            -- asynchronously without freezing the UI, then populate the buffer atomically.
+            vim.async.run(function()
+              local conv_cmd = get_nbconvert_cmd(file)
+              local upgrade = Tool_Progress.start({ client = "nbconvert", title = "Upgrading to nbformat 4", message = fname })
+              local conv_ok, conv_res = vim.async.pawait(3, vim.system, conv_cmd, { text = true })
+              vim.async.await(vim.schedule)
+              local conv_code = conv_ok and conv_res.code or 1
+              local conv_out = conv_ok and (conv_res.stdout or "") or ""
+              local conv_err = conv_ok and (conv_res.stderr or "") or tostring(conv_res)
+              if conv_code == 0 then
+                upgrade:finish({ title = "Upgraded " .. fname .. " to nbformat 4" })
+                local retry_cmd = get_jupytext_cmd({ "--to", "py:percent", "--output", "-", file })
+                local retry = Tool_Progress.start({ client = "jupytext", title = "Converting", message = fname })
+                local retry_ok, retry_res = vim.async.pawait(3, vim.system, retry_cmd, { text = true })
+                vim.async.await(vim.schedule)
+                local retry_code = retry_ok and retry_res.code or 1
+                local retry_out = retry_ok and (retry_res.stdout or "") or ""
+                local retry_err = retry_ok and (retry_res.stderr or "") or tostring(retry_res)
+                if retry_code == 0 and retry_out ~= "" then
+                  retry:finish({ title = "Converted " .. fname })
+                  if vim.api.nvim_buf_is_valid(args.buf) then
+                    -- Preserve the trailing empty line that vim.split(s, "\n") produced.
+                    local text = vim.endswith(retry_out, "\n") and (retry_out .. "\n") or retry_out
+                    vim.api.nvim_buf_set_lines(args.buf, 0, -1, false, text)
+                    vim.bo[args.buf].filetype = "python"
+                    vim.bo[args.buf].modified = false
+                  end
+                else
+                  retry:fail({ title = "Conversion failed: " .. fname })
+                  vim.notify("Jupytext conversion failed after upgrade: " .. retry_err, vim.log.levels.ERROR)
                 end
               else
-                retry:fail({ title = "Conversion failed: " .. fname })
-                vim.notify("Jupytext conversion failed after upgrade: " .. retry_err, vim.log.levels.ERROR)
+                upgrade:fail({ title = "Upgrade failed: " .. fname })
+                vim.notify("nbconvert failed:\n" .. conv_err .. conv_out, vim.log.levels.ERROR)
               end
-            else
-              upgrade:fail({ title = "Upgrade failed: " .. fname })
-              vim.notify("nbconvert failed:\n" .. conv_err .. conv_out, vim.log.levels.ERROR)
-            end
+            end)
           else
             vim.notify("Notebook format upgrade cancelled.", vim.log.levels.WARN)
           end
@@ -4746,8 +4785,7 @@ end, { desc = "Close all unmodified buffers whose underlying file was deleted fr
 
 -- Search is literal by default: `/` and `?` are prefixed with `\V` (very nomagic). In Normal mode
 -- `?` opens the shortcuts sheet instead (below); `/` then `N` still searches backward.
-vim.keymap.set('n', '/', '/\\V', { noremap = true, desc = "Literal Search Forward" })
-vim.keymap.set('v', '/', '/\\V', { noremap = true, desc = "Literal Search Forward" })
+vim.keymap.set({ 'n', 'v' }, '/', '/\\V', { noremap = true, desc = "Literal Search Forward" })
 vim.keymap.set('v', '?', '?\\V', { noremap = true, desc = "Literal Search Backward" })
 
 -- Shortcuts sheet: `?` shows shortcuts.md from the config directory as a read-only tab in the code
@@ -4806,15 +4844,11 @@ function _G.Toggle_Shortcuts()
     local function map(modes, lhs, rhs)
       vim.keymap.set(modes, lhs, rhs, { buf = buf, silent = true, nowait = true, desc = "Shortcuts (read-only)" })
     end
-    map("n", "?", close_shortcuts)
-    map("n", "q", close_shortcuts)
-    map("n", "<leader>w", close_shortcuts)
+    map("n", { "?", "q", "<leader>w" }, close_shortcuts)
     map({ "n", "i", "v" }, "<C-s>", shortcuts_read_only)
     -- 'nomodifiable' blocks every edit, but the custom cut/paste mappings would raise a Lua error
     -- for it, so replace them with a plain notice.
-    for _, lhs in ipairs({ "d", "x", "<C-x>", "p", "P", "<BS>", "<Del>" }) do
-      map({ "x", "s" }, lhs, shortcuts_read_only)
-    end
+    map({ "x", "s" }, { "d", "x", "<C-x>", "p", "P", "<BS>", "<Del>" }, shortcuts_read_only)
   end
   shortcuts_from_dashboard = vim.bo.filetype == "alpha"
 
@@ -4835,9 +4869,7 @@ vim.keymap.set('n', '?', function() _G.Toggle_Shortcuts() end, { noremap = true,
 vim.keymap.set('n', '<C-f>', function() require('fzf-lua').blines() end, { noremap = true, silent = true, desc = "Fuzzy Find in File (fzf-lua)" })
 vim.keymap.set('n', '<leader>f', function() if _G.Ensure_Code_Window then _G.Ensure_Code_Window() end; require('fzf-lua').files() end, { noremap = true, silent = true, desc = "Find Files (fzf-lua)" })
 vim.keymap.set('n', '<leader>F', function() if _G.Ensure_Code_Window then _G.Ensure_Code_Window() end; require('fzf-lua').live_grep() end, { noremap = true, silent = true, desc = "Find Text (fzf-lua)" })
-vim.keymap.set('n', '<leader>d', function() _G.Fzf_Browse_Dirs() end, { noremap = true, silent = true, desc = "Browse Directories (Root)" })
-vim.keymap.set('n', '<leader>fd', function() _G.Fzf_Browse_Dirs() end, { noremap = true, silent = true, desc = "Browse Directories (Root)" })
-vim.keymap.set('n', '<leader>fb', function() _G.Fzf_Browse_Dirs() end, { noremap = true, silent = true, desc = "Browse Directories (Root)" })
+vim.keymap.set('n', { '<leader>d', '<leader>fd', '<leader>fb' }, function() _G.Fzf_Browse_Dirs() end, { noremap = true, silent = true, desc = "Browse Directories (Root)" })
 
 -- =========================================================================
 -- DEBUGGING KEYMAPS (DAP / Delve)
@@ -5023,13 +5055,9 @@ local function cycle_panel_focus(reverse)
   end
 end
 
-vim.keymap.set({'n', 'i', 'v'}, '<C-M-e>', function() cycle_panel_focus(false) end, { noremap = true, silent = true, desc = "Cycle Focus Forward: File -> Structure -> Tree" })
-vim.keymap.set({'n', 'i', 'v'}, '<C-M-S-e>', function() cycle_panel_focus(true) end, { noremap = true, silent = true, desc = "Cycle Focus Reverse: File -> Tree -> Structure" })
-vim.keymap.set({'n', 'i', 'v'}, '<C-A-S-e>', function() cycle_panel_focus(true) end, { noremap = true, silent = true, desc = "Cycle Focus Reverse: File -> Tree -> Structure" })
-
--- Alt+e / Alt+Shift+e: fallbacks for terminals that do not pass Ctrl+Alt+Shift.
-vim.keymap.set({'n', 'i', 'v'}, '<M-e>', function() cycle_panel_focus(false) end, { noremap = true, silent = true, desc = "Cycle Focus Forward: File -> Structure -> Tree" })
-vim.keymap.set({'n', 'i', 'v'}, '<M-S-e>', function() cycle_panel_focus(true) end, { noremap = true, silent = true, desc = "Cycle Focus Reverse: File -> Tree -> Structure" })
+-- Alt+e / Alt+Shift+e act as fallbacks for terminals that do not pass Ctrl+Alt+Shift.
+vim.keymap.set({ 'n', 'i', 'v' }, { '<C-M-e>', '<M-e>' }, function() cycle_panel_focus(false) end, { noremap = true, silent = true, desc = "Cycle Focus Forward: File -> Structure -> Tree" })
+vim.keymap.set({ 'n', 'i', 'v' }, { '<C-M-S-e>', '<C-A-S-e>', '<M-S-e>' }, function() cycle_panel_focus(true) end, { noremap = true, silent = true, desc = "Cycle Focus Reverse: File -> Tree -> Structure" })
 
 --- Check whether a window is a code pane (not a sidebar, terminal, or float).
 ---@param win integer
@@ -5251,23 +5279,16 @@ vim.api.nvim_create_autocmd("ModeChanged", {
 vim.keymap.set('n', '<Esc>', smart_escape, { noremap = true, silent = true, desc = "Escape / Clear Search / Stop Snippet" })
 
 -- Alt+u acts as Escape.
-vim.keymap.set({ 'i', 'n', 'v', 'x', 's' }, '<M-u>', smart_escape, { noremap = true, silent = true, desc = "Escape / Clear Search / Stop Snippet" })
-vim.keymap.set({ 'i', 'n', 'v', 'x', 's' }, '<M-U>', smart_escape, { noremap = true, silent = true, desc = "Escape / Clear Search / Stop Snippet" })
-vim.keymap.set({ 'i', 'n', 'v', 'x', 's' }, '<M-S-u>', smart_escape, { noremap = true, silent = true, desc = "Escape / Clear Search / Stop Snippet" })
+vim.keymap.set({ 'i', 'n', 'v', 'x', 's' }, { '<M-u>', '<M-U>', '<M-S-u>' }, smart_escape, { noremap = true, silent = true, desc = "Escape / Clear Search / Stop Snippet" })
 
 -- On the command line (`:`, `/` and vim.ui.input prompts), Alt+u and Alt+j cancel. They cannot use
 -- smart_escape: it feeds a non-typed <Esc>, and a non-typed <Esc> runs the command line instead of
 -- quitting it (`:help c_<Esc>`). <C-c> always quits without running it.
-for _, key in ipairs({ '<M-u>', '<M-U>', '<M-S-u>', '<M-j>' }) do
-  vim.keymap.set('c', key, '<C-c>', { noremap = true, silent = true, desc = "Cancel Command Line" })
-end
+vim.keymap.set('c', { '<M-u>', '<M-U>', '<M-S-u>', '<M-j>' }, '<C-c>', { noremap = true, silent = true, desc = "Cancel Command Line" })
 
--- Alt+b acts as Backspace.
-vim.keymap.set({ 'i', 'c' }, '<M-b>', '<BS>', { noremap = true, silent = true, desc = "Backspace" })
-
--- Alt+Backspace is a plain Backspace. Terminals send it as Esc+BS, which would otherwise escape to
--- Normal mode.
-vim.keymap.set({ 'i', 'c' }, '<M-BS>', '<BS>', { noremap = true, silent = true, desc = "Backspace" })
+-- Alt+b and Alt+Backspace both act as plain Backspace (terminals send Alt+BS as Esc+BS, which
+-- would otherwise escape to Normal mode).
+vim.keymap.set({ 'i', 'c' }, { '<M-b>', '<M-BS>' }, '<BS>', { noremap = true, silent = true, desc = "Backspace" })
 
 -- Ctrl+Backspace deletes the previous word (Insert mode and the command line). <C-g>u makes it its
 -- own undo step. Needs a terminal that speaks the kitty keyboard protocol (kitty, WezTerm).
@@ -5278,9 +5299,7 @@ vim.keymap.set('i', '<C-BS>', '<C-g>u<C-w>', { noremap = true, silent = true, de
 vim.keymap.set('c', '<C-BS>', '<C-w>', { noremap = true, silent = true, desc = "Delete Previous Word (Cmdline)" })
 
 -- Alt+o: run one Normal-mode command from Insert mode.
-vim.keymap.set('i', '<M-o>', '<C-o>', { noremap = true, silent = true, desc = "Execute single Normal command from Insert" })
-vim.keymap.set('i', '<M-O>', '<C-o>', { noremap = true, silent = true, desc = "Execute single Normal command from Insert" })
-vim.keymap.set('i', '<M-S-o>', '<C-o>', { noremap = true, silent = true, desc = "Execute single Normal command from Insert" })
+vim.keymap.set('i', { '<M-o>', '<M-O>', '<M-S-o>' }, '<C-o>', { noremap = true, silent = true, desc = "Execute single Normal command from Insert" })
 
 -- Alt+h/j/k/l: directional movement.
 -- Insert mode: step by character or line.
@@ -5355,28 +5374,20 @@ local function jump_to_line_end_insert()
 end
 
 -- Insert mode jumps (stay in Insert mode).
-vim.keymap.set('i', '<M-S-h>', jump_to_line_start_insert, { noremap = true, silent = true, desc = "Go to First Character / Line Start (Insert)" })
-vim.keymap.set('i', '<M-H>',   jump_to_line_start_insert, { noremap = true, silent = true, desc = "Go to First Character / Line Start (Insert)" })
-vim.keymap.set('i', '<M-S-l>', jump_to_line_end_insert,   { noremap = true, silent = true, desc = "Go to Line End (Insert)" })
-vim.keymap.set('i', '<M-L>',   jump_to_line_end_insert,   { noremap = true, silent = true, desc = "Go to Line End (Insert)" })
+vim.keymap.set('i', { '<M-S-h>', '<M-H>' }, jump_to_line_start_insert, { noremap = true, silent = true, desc = "Go to First Character / Line Start (Insert)" })
+vim.keymap.set('i', { '<M-S-l>', '<M-L>' }, jump_to_line_end_insert,   { noremap = true, silent = true, desc = "Go to Line End (Insert)" })
 
 -- Command line jumps.
-vim.keymap.set('c', '<M-S-h>', '<Home>', { noremap = true, silent = true, desc = "Go to Line Start (Cmdline)" })
-vim.keymap.set('c', '<M-H>',   '<Home>', { noremap = true, silent = true, desc = "Go to Line Start (Cmdline)" })
-vim.keymap.set('c', '<M-S-l>', '<End>',  { noremap = true, silent = true, desc = "Go to Line End (Cmdline)" })
-vim.keymap.set('c', '<M-L>',   '<End>',  { noremap = true, silent = true, desc = "Go to Line End (Cmdline)" })
+vim.keymap.set('c', { '<M-S-h>', '<M-H>' }, '<Home>', { noremap = true, silent = true, desc = "Go to Line Start (Cmdline)" })
+vim.keymap.set('c', { '<M-S-l>', '<M-L>' }, '<End>',  { noremap = true, silent = true, desc = "Go to Line End (Cmdline)" })
 
 -- Normal mode jumps.
-vim.keymap.set('n', '<M-S-h>', '^', { noremap = true, silent = true, desc = "Go to First Non-Blank Character" })
-vim.keymap.set('n', '<M-H>',   '^', { noremap = true, silent = true, desc = "Go to First Non-Blank Character" })
-vim.keymap.set('n', '<M-S-l>', '$', { noremap = true, silent = true, desc = "Go to Line End" })
-vim.keymap.set('n', '<M-L>',   '$', { noremap = true, silent = true, desc = "Go to Line End" })
+vim.keymap.set('n', { '<M-S-h>', '<M-H>' }, '^', { noremap = true, silent = true, desc = "Go to First Non-Blank Character" })
+vim.keymap.set('n', { '<M-S-l>', '<M-L>' }, '$', { noremap = true, silent = true, desc = "Go to Line End" })
 
 -- Visual / Select mode jumps.
-vim.keymap.set({ 'v', 'x' }, '<M-S-h>', '^', { noremap = true, silent = true, desc = "Extend Selection to First Non-Blank Character" })
-vim.keymap.set({ 'v', 'x' }, '<M-H>',   '^', { noremap = true, silent = true, desc = "Extend Selection to First Non-Blank Character" })
-vim.keymap.set({ 'v', 'x' }, '<M-S-l>', '$', { noremap = true, silent = true, desc = "Extend Selection to Line End" })
-vim.keymap.set({ 'v', 'x' }, '<M-L>',   '$', { noremap = true, silent = true, desc = "Extend Selection to Line End" })
+vim.keymap.set({ 'v', 'x' }, { '<M-S-h>', '<M-H>' }, '^', { noremap = true, silent = true, desc = "Extend Selection to First Non-Blank Character" })
+vim.keymap.set({ 'v', 'x' }, { '<M-S-l>', '<M-L>' }, '$', { noremap = true, silent = true, desc = "Extend Selection to Line End" })
 
 -- Ctrl+h / Ctrl+l: Home / End fallbacks in Insert mode.
 vim.keymap.set('i', '<C-h>', '<Home>', { noremap = true, silent = true, desc = "Go to Line Start (Insert)" })
@@ -5389,12 +5400,9 @@ vim.keymap.set({ 'n', 'v', 'x' }, '<M-w>', 'w', { noremap = true, silent = true,
 vim.keymap.set('c', '<M-w>', '<S-Right>', { noremap = true, silent = true, desc = "Move Forward Word (Cmdline)" })
 
 -- Backward word: Alt+Shift+w (or Alt+W).
-vim.keymap.set('i', '<M-S-w>', '<C-o>b', { noremap = true, silent = true, desc = "Move Backward Word (Insert)" })
-vim.keymap.set('i', '<M-W>',   '<C-o>b', { noremap = true, silent = true, desc = "Move Backward Word (Insert)" })
-vim.keymap.set({ 'n', 'v', 'x' }, '<M-S-w>', 'b', { noremap = true, silent = true, desc = "Move Backward Word" })
-vim.keymap.set({ 'n', 'v', 'x' }, '<M-W>',   'b', { noremap = true, silent = true, desc = "Move Backward Word" })
-vim.keymap.set('c', '<M-S-w>', '<S-Left>', { noremap = true, silent = true, desc = "Move Backward Word (Cmdline)" })
-vim.keymap.set('c', '<M-W>',   '<S-Left>', { noremap = true, silent = true, desc = "Move Backward Word (Cmdline)" })
+vim.keymap.set('i', { '<M-S-w>', '<M-W>' }, '<C-o>b', { noremap = true, silent = true, desc = "Move Backward Word (Insert)" })
+vim.keymap.set({ 'n', 'v', 'x' }, { '<M-S-w>', '<M-W>' }, 'b', { noremap = true, silent = true, desc = "Move Backward Word" })
+vim.keymap.set('c', { '<M-S-w>', '<M-W>' }, '<S-Left>', { noremap = true, silent = true, desc = "Move Backward Word (Cmdline)" })
 
 --- Open a path or URL with the OS default viewer and show any error returned by vim.ui.open().
 ---@param path string
@@ -5443,48 +5451,58 @@ local function is_binary_content(path)
   return chunk:find("\0", 1, true) ~= nil
 end
 
---- Return preview lines for a data file, or nil if no suitable tool is installed.
+--- Build the preview command for a tabular/data binary file, or nil if no tool is installed.
 ---@param path string
 ---@return string[]?
-local function preview_data_file(path)
+local function data_preview_cmd(path)
   local ext = path:match("%.([^./]+)$"):lower()
   local py_by_ext = {
     parquet = "import pyarrow.parquet as pq,sys; f=pq.ParquetFile(sys.argv[1]); print(f.schema_arrow); print('rows:', f.metadata.num_rows, ' row_groups:', f.num_row_groups); print(); print(f.read_row_group(0).slice(0,100).to_pandas().to_string())",
     feather = "import pyarrow.feather as ft,sys; t=ft.read_table(sys.argv[1]); print(t.schema); print('rows:', t.num_rows); print(t.slice(0,100).to_pandas().to_string())",
     npy = "import numpy as np,sys; a=np.load(sys.argv[1], mmap_mode='r'); print(a.dtype, a.shape); print(a[:100])",
   }
-  local cmd
   if ext == "parquet" and vim.fn.executable("duckdb") == 1 then
     local q = ("DESCRIBE SELECT * FROM '%s'; SELECT count(*) AS total_rows FROM '%s'; SELECT * FROM '%s' LIMIT 100;"):format(path, path, path)
-    cmd = { "duckdb", "-c", q }
+    return { "duckdb", "-c", q }
   elseif ext == "parquet" and vim.fn.executable("pqrs") == 1 then
-    cmd = { "pqrs", "head", "--records", "100", path }
+    return { "pqrs", "head", "--records", "100", path }
   elseif ext == "parquet" and vim.fn.executable("parquet-tools") == 1 then
-    cmd = { "parquet-tools", "show", "--n", "100", path }
+    return { "parquet-tools", "show", "--n", "100", path }
   elseif py_by_ext[ext] and vim.fn.executable("python3") == 1 then
-    cmd = { "python3", "-c", py_by_ext[ext], path }
-  elseif ext == "sqlite" or ext == "db" then
-    if vim.fn.executable("sqlite3") == 1 then cmd = { "sqlite3", path, ".schema" } end
+    return { "python3", "-c", py_by_ext[ext], path }
+  elseif (ext == "sqlite" or ext == "db") and vim.fn.executable("sqlite3") == 1 then
+    return { "sqlite3", path, ".schema" }
   end
-  if not cmd then return nil end
-  local out = vim.fn.system(cmd)
-  if vim.v.shell_error ~= 0 or out == "" then return nil end
-  return vim.split(out, "\n", { trimempty = false })
+  return nil
 end
 
-local function show_preview(buf, path, lines)
+--- Populate a scratch preview buffer with text (string or line list), keeping trailing-newline
+--- lines identical to vim.split(s, "\n", { trimempty = false }).
+---@param buf integer
+---@param path string
+---@param content string|string[]
+local function show_preview(buf, path, content)
   vim.schedule(function()
     if not vim.api.nvim_buf_is_valid(buf) then return end
     vim.bo[buf].buftype = "nofile"
     vim.bo[buf].swapfile = false
     vim.bo[buf].bufhidden = "wipe"
-    vim.api.nvim_buf_set_name(buf, "[preview] " .. vim.fn.fnamemodify(path, ":t"))
+    local preview_name = "[preview] " .. vim.fn.fnamemodify(path, ":t")
+    if vim.api.nvim_buf_get_name(buf) ~= preview_name then
+      pcall(vim.api.nvim_buf_set_name, buf, preview_name)
+    end
+    vim.bo[buf].modifiable = true
+    local lines = type(content) == "string" and (vim.endswith(content, "\n") and (content .. "\n") or content) or content
     vim.api.nvim_buf_set_lines(buf, 0, -1, false, lines)
     vim.bo[buf].modifiable = false
     vim.bo[buf].modified = false
-    vim.wo.wrap = false
+    for _, win in ipairs(vim.fn.win_findbuf(buf)) do
+      if vim.api.nvim_win_is_valid(win) then vim.wo[win].wrap = false end
+    end
   end)
 end
+
+local preview_tasks = {} ---@type table<integer, vim.async.Task>
 
 local function reject_binary(buf, path, msg)
   vim.notify(msg .. ": " .. vim.fn.fnamemodify(path, ":t"), vim.log.levels.WARN)
@@ -5523,6 +5541,54 @@ end
 
 local binary_group = vim.api.nvim_create_augroup("BinaryGuard", { clear = true })
 
+--- Preview a data binary asynchronously via vim.async, cancelling any superseded or wiped run.
+---@param buf integer
+---@param path string
+local function preview_data_file(buf, path)
+  local cmd = data_preview_cmd(path)
+  if not cmd then
+    reject_binary(buf, path, "Binary data file, no preview tool found (install duckdb or pyarrow)")
+    return
+  end
+  if preview_tasks[buf] then preview_tasks[buf]:close() end
+  local name = vim.fn.fnamemodify(path, ":t")
+  show_preview(buf, path, "Loading preview for " .. name .. "...")
+  local progress = Tool_Progress.start({ client = cmd[1], title = "Previewing", message = name })
+  local finished = false
+  local task
+  task = vim.async.run(function()
+    local ok, res = vim.async.pawait(3, vim.system, cmd, { text = true })
+    vim.async.await(vim.schedule)
+    if preview_tasks[buf] ~= task then return end
+    finished = true
+    preview_tasks[buf] = nil
+    if not vim.api.nvim_buf_is_valid(buf) then
+      progress:cancel()
+      return
+    end
+    if not ok or res.code ~= 0 or not res.stdout or res.stdout == "" then
+      progress:fail({ title = "Preview failed: " .. name })
+      reject_binary(buf, path, "Binary data file, no preview tool found (install duckdb or pyarrow)")
+      return
+    end
+    progress:finish({ title = "Previewed " .. name })
+    show_preview(buf, path, res.stdout)
+  end)
+  preview_tasks[buf] = task
+  task:on_complete(function()
+    if preview_tasks[buf] == task then preview_tasks[buf] = nil end
+    if not finished then vim.schedule(function() progress:cancel() end) end
+  end)
+  vim.api.nvim_create_autocmd("BufWipeout", {
+    group = binary_group,
+    buf = buf,
+    once = true,
+    callback = function()
+      if preview_tasks[buf] == task then task:close() end
+    end,
+  })
+end
+
 --- Reader for known binary extensions. BufReadCmd replaces the reader, so the file is never read
 --- into memory.
 ---@param args table Autocmd callback arguments
@@ -5533,9 +5599,7 @@ local function known_binary_reader(args)
     open_external(path)
     reject_binary(args.buf, path, "Opened externally")
   elseif ext_data[ext] then
-    local lines = preview_data_file(path)
-    if lines then show_preview(args.buf, path, lines)
-    else reject_binary(args.buf, path, "Binary data file, no preview tool found (install duckdb or pyarrow)") end
+    preview_data_file(args.buf, path)
   else
     reject_binary(args.buf, path, "Binary file not opened")
   end
@@ -5865,88 +5929,45 @@ local function start_selection_from_insert(motion)
 end
 
 -- Visual / Select mode overrides.
-local modes = {'v', 'x', 's'}
-for _, mode in ipairs(modes) do
-  vim.keymap.set(mode, '<BS>', visual_delete_blackhole, { noremap = true, silent = true, desc = "Delete selection" })
-  vim.keymap.set(mode, '<Del>', visual_delete_blackhole, { noremap = true, silent = true, desc = "Delete selection" })
-  vim.keymap.set(mode, 'p', visual_paste, { noremap = true, silent = true, desc = "Paste over selection" })
-  vim.keymap.set(mode, 'P', visual_paste, { noremap = true, silent = true, desc = "Paste over selection" })
-  vim.keymap.set(mode, '<M-c>', visual_toggle_comment, { noremap = true, silent = true, desc = "Toggle comment on selection" })
-end
+local visual_modes = { 'v', 'x', 's' }
+vim.keymap.set(visual_modes, { '<BS>', '<Del>' }, visual_delete_blackhole, { noremap = true, silent = true, desc = "Delete selection" })
+vim.keymap.set(visual_modes, { 'p', 'P' }, visual_paste, { noremap = true, silent = true, desc = "Paste over selection" })
+vim.keymap.set(visual_modes, '<M-c>', visual_toggle_comment, { noremap = true, silent = true, desc = "Toggle comment on selection" })
 -- Alt+C without a selection toggles the current line (a count covers that many lines: 3<M-c>).
 vim.keymap.set('n', '<M-c>', 'gcc', { remap = true, silent = true, desc = "Toggle comment on line" })
 
 -- Selection keys (Shift+H/J/K/L, Shift+W/B, Shift+Arrows)
 -- Shift+H: select word backward.
-vim.keymap.set('n', 'H', 'vb', { noremap = true, silent = true, desc = "Select word backward" })
-vim.keymap.set('n', '<S-h>', 'vb', { noremap = true, silent = true, desc = "Select word backward" })
-vim.keymap.set({ 'v', 'x' }, 'H', 'b', { noremap = true, silent = true, desc = "Extend selection word backward" })
-vim.keymap.set({ 'v', 'x' }, '<S-h>', 'b', { noremap = true, silent = true, desc = "Extend selection word backward" })
+vim.keymap.set('n', { 'H', '<S-h>', '<S-Left>' }, 'vb', { noremap = true, silent = true, desc = "Select word backward" })
+vim.keymap.set({ 'v', 'x' }, { 'H', '<S-h>', '<S-Left>' }, 'b', { noremap = true, silent = true, desc = "Extend selection word backward" })
 
 -- Shift+L: select word forward.
-vim.keymap.set('n', 'L', 'vw', { noremap = true, silent = true, desc = "Select word forward" })
-vim.keymap.set('n', '<S-l>', 'vw', { noremap = true, silent = true, desc = "Select word forward" })
-vim.keymap.set({ 'v', 'x' }, 'L', 'w', { noremap = true, silent = true, desc = "Extend selection word forward" })
-vim.keymap.set({ 'v', 'x' }, '<S-l>', 'w', { noremap = true, silent = true, desc = "Extend selection word forward" })
+vim.keymap.set('n', { 'L', '<S-l>', '<S-Right>' }, 'vw', { noremap = true, silent = true, desc = "Select word forward" })
+vim.keymap.set({ 'v', 'x' }, { 'L', '<S-l>', '<S-Right>' }, 'w', { noremap = true, silent = true, desc = "Extend selection word forward" })
 
--- Shift+J: select lines downward.
-vim.keymap.set('n', 'J', 'vj', { noremap = true, silent = true, desc = "Select line downward" })
-vim.keymap.set('n', '<S-j>', 'vj', { noremap = true, silent = true, desc = "Select line downward" })
-vim.keymap.set({ 'v', 'x' }, 'J', 'j', { noremap = true, silent = true, desc = "Extend selection downward" })
-vim.keymap.set({ 'v', 'x' }, '<S-j>', 'j', { noremap = true, silent = true, desc = "Extend selection downward" })
+-- Shift+J / Alt+Shift+J: select lines downward.
+vim.keymap.set('n', { 'J', '<S-j>', '<S-Down>', '<M-S-j>', '<M-J>' }, 'vj', { noremap = true, silent = true, desc = "Select line downward" })
+vim.keymap.set({ 'v', 'x' }, { 'J', '<S-j>', '<S-Down>', '<M-S-j>', '<M-J>' }, 'j', { noremap = true, silent = true, desc = "Extend selection downward" })
 
--- Shift+K: select lines upward.
-vim.keymap.set('n', 'K', 'vk', { noremap = true, silent = true, desc = "Select line upward" })
-vim.keymap.set('n', '<S-k>', 'vk', { noremap = true, silent = true, desc = "Select line upward" })
-vim.keymap.set({ 'v', 'x' }, 'K', 'k', { noremap = true, silent = true, desc = "Extend selection upward" })
-vim.keymap.set({ 'v', 'x' }, '<S-k>', 'k', { noremap = true, silent = true, desc = "Extend selection upward" })
+-- Shift+K / Alt+Shift+K: select lines upward.
+vim.keymap.set('n', { 'K', '<S-k>', '<S-Up>', '<M-S-k>', '<M-K>' }, 'vk', { noremap = true, silent = true, desc = "Select line upward" })
+vim.keymap.set({ 'v', 'x' }, { 'K', '<S-k>', '<S-Up>', '<M-S-k>', '<M-K>' }, 'k', { noremap = true, silent = true, desc = "Extend selection upward" })
 
 -- Shift+W: select the next WORD (enters Visual mode and extends the selection).
-vim.keymap.set('n', 'W', 'vW', { noremap = true, silent = true, desc = "Select forward WORD" })
-vim.keymap.set('n', '<S-w>', 'vW', { noremap = true, silent = true, desc = "Select forward WORD" })
-vim.keymap.set({ 'v', 'x' }, 'W', 'W', { noremap = true, silent = true, desc = "Extend selection forward WORD" })
-vim.keymap.set({ 'v', 'x' }, '<S-w>', 'W', { noremap = true, silent = true, desc = "Extend selection forward WORD" })
+vim.keymap.set('n', { 'W', '<S-w>' }, 'vW', { noremap = true, silent = true, desc = "Select forward WORD" })
+vim.keymap.set({ 'v', 'x' }, { 'W', '<S-w>' }, 'W', { noremap = true, silent = true, desc = "Extend selection forward WORD" })
 
 -- Shift+B: select the previous WORD (enters Visual mode and extends the selection).
-vim.keymap.set('n', 'B', 'vB', { noremap = true, silent = true, desc = "Select backward WORD" })
-vim.keymap.set('n', '<S-b>', 'vB', { noremap = true, silent = true, desc = "Select backward WORD" })
-vim.keymap.set({ 'v', 'x' }, 'B', 'B', { noremap = true, silent = true, desc = "Extend selection backward WORD" })
-vim.keymap.set({ 'v', 'x' }, '<S-b>', 'B', { noremap = true, silent = true, desc = "Extend selection backward WORD" })
+vim.keymap.set('n', { 'B', '<S-b>' }, 'vB', { noremap = true, silent = true, desc = "Select backward WORD" })
+vim.keymap.set({ 'v', 'x' }, { 'B', '<S-b>' }, 'B', { noremap = true, silent = true, desc = "Extend selection backward WORD" })
 
--- Shift+Arrow keys: select.
-vim.keymap.set('n', '<S-Down>', 'vj', { noremap = true, silent = true, desc = "Select line downward" })
-vim.keymap.set('n', '<S-Up>', 'vk', { noremap = true, silent = true, desc = "Select line upward" })
-vim.keymap.set('n', '<S-Left>', 'vb', { noremap = true, silent = true, desc = "Select word backward" })
-vim.keymap.set('n', '<S-Right>', 'vw', { noremap = true, silent = true, desc = "Select word forward" })
-vim.keymap.set({ 'v', 'x' }, '<S-Down>', 'j', { noremap = true, silent = true, desc = "Extend selection downward" })
-vim.keymap.set({ 'v', 'x' }, '<S-Up>', 'k', { noremap = true, silent = true, desc = "Extend selection upward" })
-vim.keymap.set({ 'v', 'x' }, '<S-Left>', 'b', { noremap = true, silent = true, desc = "Extend selection word backward" })
-vim.keymap.set({ 'v', 'x' }, '<S-Right>', 'w', { noremap = true, silent = true, desc = "Extend selection word forward" })
-
--- Alt+Shift+J / K: select lines downward / upward (Insert, Normal, and Visual mode).
--- Insert mode: start a selection and step downward / upward.
-vim.keymap.set('i', '<M-S-j>', function() start_selection_from_insert("j") end, { noremap = true, silent = true, desc = "Select line downward" })
-vim.keymap.set('i', '<M-J>',   function() start_selection_from_insert("j") end, { noremap = true, silent = true, desc = "Select line downward" })
-vim.keymap.set('i', '<M-S-k>', function() start_selection_from_insert("k") end, { noremap = true, silent = true, desc = "Select line upward" })
-vim.keymap.set('i', '<M-K>',   function() start_selection_from_insert("k") end, { noremap = true, silent = true, desc = "Select line upward" })
-
--- Shift+Arrows from Insert mode: start a selection and track the Insert origin.
+-- Alt+Shift+J / K and Shift+Arrows from Insert mode: start a selection and track the Insert origin.
+vim.keymap.set('i', { '<M-S-j>', '<M-J>' }, function() start_selection_from_insert("j") end, { noremap = true, silent = true, desc = "Select line downward" })
+vim.keymap.set('i', { '<M-S-k>', '<M-K>' }, function() start_selection_from_insert("k") end, { noremap = true, silent = true, desc = "Select line upward" })
 vim.keymap.set('i', '<S-Down>',  function() start_selection_from_insert("j") end, { noremap = true, silent = true, desc = "Select line downward (Insert)" })
 vim.keymap.set('i', '<S-Up>',    function() start_selection_from_insert("k") end, { noremap = true, silent = true, desc = "Select line upward (Insert)" })
 vim.keymap.set('i', '<S-Left>',  function() start_selection_from_insert("b") end, { noremap = true, silent = true, desc = "Select word backward (Insert)" })
 vim.keymap.set('i', '<S-Right>', function() start_selection_from_insert("w") end, { noremap = true, silent = true, desc = "Select word forward (Insert)" })
-
--- Normal mode: start a selection and step downward / upward.
-vim.keymap.set('n', '<M-S-j>', 'vj', { noremap = true, silent = true, desc = "Select line downward" })
-vim.keymap.set('n', '<M-J>',   'vj', { noremap = true, silent = true, desc = "Select line downward" })
-vim.keymap.set('n', '<M-S-k>', 'vk', { noremap = true, silent = true, desc = "Select line upward" })
-vim.keymap.set('n', '<M-K>',   'vk', { noremap = true, silent = true, desc = "Select line upward" })
-
--- Visual / Select mode: extend the selection downward / upward.
-vim.keymap.set({ 'v', 'x' }, '<M-S-j>', 'j', { noremap = true, silent = true, desc = "Extend selection downward" })
-vim.keymap.set({ 'v', 'x' }, '<M-J>',   'j', { noremap = true, silent = true, desc = "Extend selection downward" })
-vim.keymap.set({ 'v', 'x' }, '<M-S-k>', 'k', { noremap = true, silent = true, desc = "Extend selection upward" })
-vim.keymap.set({ 'v', 'x' }, '<M-K>',   'k', { noremap = true, silent = true, desc = "Extend selection upward" })
 
 -- Join lines: J is taken by downward selection, so joining lives on gJ.
 vim.keymap.set('n', 'gJ', 'J', { noremap = true, silent = true, desc = "Join Lines" })
@@ -5983,14 +6004,11 @@ vim.keymap.set('n', 'dgg', 'gg', { noremap = true, silent = true, desc = "Preven
 -- =========================================================================
 -- 6. VS CODE-STYLE COPY / CUT / PASTE
 -- =========================================================================
-vim.keymap.set({ 'v', 'x', 's' }, 'y', visual_yank, { noremap = true, silent = true, desc = "Yank selection" })
-vim.keymap.set({ 'v', 'x', 's' }, 'Y', visual_yank, { noremap = true, silent = true, desc = "Yank selection" })
+vim.keymap.set({ 'v', 'x', 's' }, { 'y', 'Y' }, visual_yank, { noremap = true, silent = true, desc = "Yank selection" })
 vim.keymap.set({ 'v', 'x', 's' }, '<C-c>', visual_yank, { noremap = true, silent = true, desc = "Copy selection" })
 vim.keymap.set('n', '<C-c>', 'yy', { noremap = true, silent = true, desc = "Copy Line" })
 vim.keymap.set('i', '<C-c>', '<C-o>yy', { noremap = true, silent = true, desc = "Copy Line" })
-vim.keymap.set({ 'v', 'x', 's' }, 'd', visual_cut, { noremap = true, silent = true, desc = "Cut selection" })
-vim.keymap.set({ 'v', 'x', 's' }, 'x', visual_cut, { noremap = true, silent = true, desc = "Cut selection" })
-vim.keymap.set({ 'v', 'x', 's' }, '<C-x>', visual_cut, { noremap = true, silent = true, desc = "Cut selection" })
+vim.keymap.set({ 'v', 'x', 's' }, { 'd', 'x', '<C-x>' }, visual_cut, { noremap = true, silent = true, desc = "Cut selection" })
 vim.keymap.set('n', '<C-x>', 'dd', { noremap = true, silent = true, desc = "Cut Line" })
 vim.keymap.set('i', '<C-x>', '<C-o>dd', { noremap = true, silent = true, desc = "Cut Line" })
 vim.keymap.set('i', '<C-v>', '<C-r>+', { noremap = true, silent = true, desc = "Paste" })
