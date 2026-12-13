@@ -5,7 +5,6 @@
 -- starts, so the script took the "(" in `if c == "(":` for an open bracket. Every line after it was
 -- then lined up under that "(" until a `")"` string closed it. This is the same algorithm, with
 -- treesitter answering instead. Hanging-indent amounts come from `vim.g.python_indent` in init.lua.
-vim.bo.indentexpr = "v:lua.Python_Indent(v:lnum)"
 
 local MAX_LOOKBACK = 50 -- Lines searched backwards for an open bracket, as in the runtime script.
 local NOT_CODE = { string = true, string_content = true, comment = true }
@@ -50,7 +49,7 @@ end
 --- Compute the indent of line `lnum` for 'indentexpr'. -1 keeps the indent the line already has.
 ---@param lnum integer
 ---@return integer
-function _G.Python_Indent(lnum)
+local function python_indent(lnum)
   local bufnr = vim.api.nvim_get_current_buf()
   -- Large files skip treesitter (see BinaryGuard), so they get the runtime script.
   local parser = vim.treesitter.highlighter.active[bufnr]
@@ -212,4 +211,8 @@ function _G.Python_Indent(lnum)
   end
 
   return -1
+end
+
+vim.bo.indentexpr = function()
+  return python_indent(vim.v.lnum)
 end

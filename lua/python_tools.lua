@@ -399,110 +399,153 @@ local function namespace(name)
   return namespaces[name]
 end
 
----@class PythonJob
----@field proc vim.SystemObj
----@field bufnr integer
----@field pending table<integer, true> Buffers waiting for this tool in the same folder
+---@class PythonQueue
+---@field active_buf integer?
+---@field active_task vim.async.Task?
+---@field pending integer[] FIFO queue of buffers waiting for this tool in this folder
+---@field pending_set table<integer, true>
+---@field worker vim.async.Task?
 
-local jobs = {} ---@type table<string, PythonJob> per tool and working directory
-local start_run
+local queues = {} ---@type table<string, PythonQueue> per tool and working directory
+local enqueue
+
+--- Run one tool subprocess for a buffer inside a cancellable vim.async task.
+---@async
+---@param bufnr integer
+---@param name string
+---@param ctx PythonRunCtx
+---@param cwd string
+---@param on_progress fun(handle: table)
+local function execute_run(bufnr, name, ctx, cwd, on_progress)
+  local runner = RUNNERS[name]
+  local progress
+  -- Only show progress when a check takes longer than 300 ms, so fast runs stay quiet.
+  local timer = vim.async.run(function()
+    vim.async.sleep(300)
+    if _G.Tool_Progress then
+      progress = _G.Tool_Progress.start({ client = name, title = "Checking", message = vim.fs.basename(ctx.file) })
+      on_progress(progress)
+    end
+  end)
+  local ok, out = vim.async.pawait(3, vim.system, vim.list_extend({ ctx.exe }, runner.args(ctx)),
+    { cwd = cwd, env = venv_env(ctx.venv), text = true })
+  timer:close()
+  vim.async.pawait(timer)
+  vim.async.await(vim.schedule)
+  if not ok then
+    if progress then progress:cancel() end
+    return
+  end
+  if not vim.api.nvim_buf_is_valid(bufnr) then
+    if progress then progress:cancel() end
+    return
+  end
+  if runner.failed(out.code) then
+    if progress then progress:fail() end
+    local msg = vim.trim((out.stderr ~= "" and out.stderr) or out.stdout or "")
+    vim.notify(("%s exited with %d%s"):format(name, out.code, msg ~= "" and (":\n" .. msg) or ""), vim.log.levels.ERROR, { title = "Python tools" })
+  else
+    local parsed, items = pcall(runner.parse, out.stdout or "", ctx)
+    items = parsed and items or {}
+    for _, item in ipairs(items) do item.source = name end
+    vim.diagnostic.set(namespace(name), bufnr, items)
+    if progress then progress:finish() end
+  end
+end
+
+--- Run queued checks for one tool and folder in FIFO order, one subprocess at a time.
+---@async
+---@param key string
+---@param name string
+---@param cwd string
+---@param q PythonQueue
+local function drain_queue(key, name, cwd, q)
+  while #q.pending > 0 do
+    local bufnr = table.remove(q.pending, 1)
+    q.pending_set[bufnr] = nil
+    if vim.api.nvim_buf_is_valid(bufnr) and vim.api.nvim_buf_is_loaded(bufnr) then
+      local file = vim.api.nvim_buf_get_name(bufnr)
+      local plan = M.plan(file)
+      if runs(plan, name) then
+        local target_cwd = plan.dir[name] or vim.fs.dirname(file)
+        if target_cwd ~= cwd then
+          -- The buffer's config moved it to another folder; hand it over there.
+          enqueue(bufnr, name, target_cwd)
+        else
+          local ctx = { file = file, exe = plan.exe[name], venv = plan.venv }
+          local progress
+          local finished = false
+          local run_task = vim.async.run(function()
+            execute_run(bufnr, name, ctx, cwd, function(handle) progress = handle end)
+            finished = true
+          end)
+          q.active_buf = bufnr
+          q.active_task = run_task
+          run_task:on_complete(function()
+            if not finished and progress then
+              vim.schedule(function() progress:cancel() end)
+            end
+          end)
+          vim.async.pawait(run_task)
+          q.active_buf = nil
+          q.active_task = nil
+          -- Cancellation from vim.system's libuv exit callback resumes in a fast event context.
+          if vim.in_fast_event() then vim.async.await(vim.schedule) end
+        end
+      end
+    end
+  end
+  q.worker = nil
+  if queues[key] == q then queues[key] = nil end
+end
+
+--- Enqueue a buffer for a command-line checker in its folder. Saving the same buffer while it is
+--- already running cancels the stale subprocess and schedules a fresh run immediately next.
+---@param bufnr integer
+---@param name string
+---@param cwd string
+enqueue = function(bufnr, name, cwd)
+  local key = name .. "\0" .. cwd
+  local q = queues[key]
+  if not q then
+    q = { pending = {}, pending_set = {} }
+    queues[key] = q
+  end
+  if q.active_buf == bufnr and q.active_task then
+    -- The same buffer again (saved twice): stop the stale run and re-run it next.
+    if not q.pending_set[bufnr] then
+      q.pending_set[bufnr] = true
+      table.insert(q.pending, 1, bufnr)
+    end
+    q.active_task:close()
+    return
+  end
+  if not q.pending_set[bufnr] then
+    q.pending_set[bufnr] = true
+    table.insert(q.pending, bufnr)
+  end
+  if not q.worker then
+    local worker = vim.async.run(drain_queue, key, name, cwd, q)
+    q.worker = worker
+    worker:on_complete(function()
+      if q.worker == worker then
+        q.worker = nil
+        q.active_buf = nil
+        q.active_task = nil
+      end
+      if queues[key] == q and #q.pending == 0 then queues[key] = nil end
+    end)
+  end
+end
 
 --- Run one command-line checker on a buffer.
 ---@param bufnr integer
 ---@param name string
 ---@param plan PythonToolPlan
----@param pending table<integer, true>? Buffers still waiting for this tool in this folder
----@return string key The job's tool and folder
-local function run_tool(bufnr, name, plan, pending)
+local function run_tool(bufnr, name, plan)
   local file = vim.api.nvim_buf_get_name(bufnr)
   local cwd = plan.dir[name] or vim.fs.dirname(file)
-  start_run(bufnr, name, { file = file, exe = plan.exe[name], venv = plan.venv }, cwd, pending)
-  return name .. "\0" .. cwd
-end
-
---- Start the next buffer waiting for a tool in a folder, if any.
----@param key string
----@param name string
----@param pending table<integer, true>
-local function next_pending(key, name, pending)
-  jobs[key] = nil
-  for bufnr in pairs(pending) do
-    pending[bufnr] = nil
-    if vim.api.nvim_buf_is_valid(bufnr) and vim.api.nvim_buf_is_loaded(bufnr) then
-      local file = vim.api.nvim_buf_get_name(bufnr)
-      local plan = M.plan(file)
-      if runs(plan, name) then
-        -- The rest of the queue follows this run, unless the buffer's config moved it elsewhere.
-        if run_tool(bufnr, name, plan, pending) == key then return end
-      end
-    end
-  end
-end
-
----@param bufnr integer
----@param name string
----@param ctx PythonRunCtx
----@param cwd string
----@param pending table<integer, true>?
-start_run = function(bufnr, name, ctx, cwd, pending)
-  local key = name .. "\0" .. cwd
-  local job = jobs[key]
-  if job and job.proc then
-    if job.bufnr ~= bufnr then
-      job.pending[bufnr] = true
-      return
-    end
-    -- The same buffer again (saved twice): the older run is out of date.
-    local old = job.proc
-    job.proc = nil
-    old:kill("sigterm")
-    pending = job.pending
-  end
-  job = { bufnr = bufnr, pending = pending or {} }
-  jobs[key] = job
-  local runner = RUNNERS[name]
-  local progress
-  local timer = vim.defer_fn(function()
-    if jobs[key] == job and job.proc and _G.Tool_Progress then
-      progress = _G.Tool_Progress.start({ client = name, title = "Checking", message = vim.fs.basename(ctx.file) })
-    end
-  end, 300)
-  local ok, proc = pcall(vim.system, vim.list_extend({ ctx.exe }, runner.args(ctx)),
-    { cwd = cwd, env = venv_env(ctx.venv), text = true },
-    vim.schedule_wrap(function(out)
-      if not timer:is_closing() then
-        timer:stop()
-        timer:close()
-      end
-      if jobs[key] ~= job or not job.proc then
-        if progress then progress:cancel() end
-        return
-      end
-      job.proc = nil
-      if vim.api.nvim_buf_is_valid(bufnr) then
-        if runner.failed(out.code) then
-          if progress then progress:fail() end
-          local msg = vim.trim((out.stderr ~= "" and out.stderr) or out.stdout or "")
-          vim.notify(("%s exited with %d%s"):format(name, out.code, msg ~= "" and (":\n" .. msg) or ""), vim.log.levels.ERROR, { title = "Python tools" })
-        else
-          local parsed, items = pcall(runner.parse, out.stdout or "", ctx)
-          items = parsed and items or {}
-          for _, item in ipairs(items) do item.source = name end
-          vim.diagnostic.set(namespace(name), bufnr, items)
-          if progress then progress:finish() end
-        end
-      end
-      next_pending(key, name, job.pending)
-    end))
-  if ok then
-    job.proc = proc
-  else
-    jobs[key] = nil
-    if not timer:is_closing() then
-      timer:stop()
-      timer:close()
-    end
-  end
+  enqueue(bufnr, name, cwd)
 end
 
 --- Run the buffer's command-line checkers, and clear the diagnostics of the ones it no longer uses.
