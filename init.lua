@@ -3232,7 +3232,10 @@ require("lazy").setup({
           vim.keymap.set("n", "q", "<cmd>bdelete!<CR>", { buf = args.buf, silent = true, desc = "Close Image" })
           vim.keymap.set("n", "o", function()
             local path = vim.api.nvim_buf_get_name(args.buf)
-            if path ~= "" then vim.ui.open(path) end
+            if path ~= "" then
+              local _, err = vim.ui.open(path)
+              if err then vim.notify("Could not open " .. path .. ": " .. err, vim.log.levels.ERROR) end
+            end
           end, { buf = args.buf, silent = true, desc = "Open in OS Viewer" })
         end,
       })
@@ -4195,8 +4198,10 @@ vim.diagnostic.config({
       end
     end,
   },
-  -- Only errors inline; warnings, info and hints stay in the CursorHold float.
-  virtual_text = { severity = vim.diagnostic.severity.ERROR },
+  -- Show all diagnostics for the current line as wrapped virtual lines, and errors inline on other
+  -- lines (current_line = false avoids duplicating the current line's errors).
+  virtual_lines = { current_line = true, overflow = "wrap" },
+  virtual_text = { severity = vim.diagnostic.severity.ERROR, current_line = false },
   signs = true,
   underline = true,
   update_in_insert = false,
@@ -4205,36 +4210,6 @@ vim.diagnostic.config({
 vim.api.nvim_create_autocmd("TextYankPost", {
   group = vim.api.nvim_create_augroup("YankHighlight", { clear = true }),
   callback = function() vim.hl.hl_op({ timeout = 150 }) end,
-})
-
--- Buffers where idle and focus autocmds (diagnostic float, checktime) must not run.
-local ignored_ft = {
-  [""] = true, snacks_layout_box = true, snacks_picker_list = true,
-  snacks_picker_input = true, snacks_picker_preview = true,
-  aerial = true, terminals = true, trouble = true, alpha = true, lazy = true, mason = true,
-}
-local function is_ignored_buffer()
-  local ft = vim.bo.filetype
-  return vim.bo.buftype ~= "" or ignored_ft[ft] or ft:find("^dap") ~= nil
-end
-
--- Show the diagnostic float when the cursor rests on a line that has diagnostics.
-vim.api.nvim_create_autocmd("CursorHold", {
-  group = vim.api.nvim_create_augroup("DiagnosticFloatOnHold", { clear = true }),
-  pattern = "*",
-  callback = function()
-    if is_ignored_buffer() then return end
-
-    local lnum = vim.api.nvim_win_get_cursor(0)[1] - 1
-    local diagnostics = vim.diagnostic.get(0, { lnum = lnum })
-
-    if #diagnostics > 0 then
-      vim.diagnostic.open_float(nil, {
-        focus = false,
-        scope = "line",
-      })
-    end
-  end,
 })
 
 -- Keep the file explorer and Aerial at consistent widths across splits and resizes.
@@ -4563,20 +4538,6 @@ vim.api.nvim_create_autocmd({ "BufWritePost", "BufWipeout", "BufDelete" }, {
   pattern = "*",
   callback = function(args)
     deleted_buffers_notified[args.buf] = nil
-  end,
-})
-
--- Run checktime on focus, buffer switch, and idle, so external changes are noticed promptly.
-vim.api.nvim_create_autocmd({ "FocusGained", "BufEnter", "CursorHold" }, {
-  group = external_file_group,
-  pattern = "*",
-  callback = function()
-    local mode = vim.api.nvim_get_mode().mode
-    if mode == "c" then return end
-    if is_ignored_buffer() then return end
-    if vim.api.nvim_buf_get_name(0) ~= "" then
-      vim.cmd("checktime")
-    end
   end,
 })
 
@@ -5431,6 +5392,13 @@ vim.keymap.set({ 'n', 'v', 'x' }, '<M-W>',   'b', { noremap = true, silent = tru
 vim.keymap.set('c', '<M-S-w>', '<S-Left>', { noremap = true, silent = true, desc = "Move Backward Word (Cmdline)" })
 vim.keymap.set('c', '<M-W>',   '<S-Left>', { noremap = true, silent = true, desc = "Move Backward Word (Cmdline)" })
 
+--- Open a path or URL with the OS default viewer and show any error returned by vim.ui.open().
+---@param path string
+local function open_external(path)
+  local _, err = vim.ui.open(path)
+  if err then vim.notify("Could not open " .. path .. ": " .. err, vim.log.levels.ERROR) end
+end
+
 -- Open the current file in the OS default viewer.
 vim.keymap.set('n', '<leader>o', function()
   local path = ""
@@ -5443,21 +5411,11 @@ vim.keymap.set('n', '<leader>o', function()
     if path == "" then path = (picker and picker:cwd()) or vim.fn.getcwd() end
   else path = vim.fn.expand('%:p') end
   if path == "" then return end
-  if vim.fn.has('mac') == 1 then vim.fn.jobstart({ 'open', path }, { detach = true })
-  elseif vim.fn.has('unix') == 1 then vim.fn.jobstart({ 'xdg-open', path }, { detach = true })
-  elseif vim.fn.has('win32') == 1 then vim.fn.jobstart({ 'cmd', '/c', 'start', '""', path }, { detach = true }) end
+  open_external(path)
 end, { noremap = true, silent = true, desc = "Open in OS Explorer" })
 
 -- Binary file handling (BinaryGuard): known binary extensions, plus unknown binaries detected by a
 -- NUL-byte sniff.
-
---- Open a path with the OS default viewer.
----@param path string
-local function open_external(path)
-  if vim.fn.has('mac') == 1 then vim.fn.jobstart({ 'open', path }, { detach = true })
-  elseif vim.fn.has('unix') == 1 then vim.fn.jobstart({ 'xdg-open', path }, { detach = true })
-  elseif vim.fn.has('win32') == 1 then vim.fn.jobstart({ 'cmd', '/c', 'start', '""', path }, { detach = true }) end
-end
 
 -- Binary formats an OS viewer can open.
 local external_exts = {
@@ -5688,7 +5646,7 @@ vim.keymap.set('n', '<leader>G', function()
     local url = vim.trim(res.stdout or "")
     if res.code ~= 0 or url == "" then return end
     url = url:gsub("^git@([^:]+):", "https://%1/"):gsub("%.git$", "")
-    vim.schedule(function() vim.ui.open(url) end)
+    vim.schedule(function() open_external(url) end)
   end)
 end, { noremap = true, silent = true, desc = "Open Git Remote" })
 
