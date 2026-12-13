@@ -1075,6 +1075,20 @@ require("lazy").setup({
       end
       _G.Explorer_Refresh = refresh_explorer
 
+      --- Pin every window owned by the Snacks Explorer layout so `:only` never closes the sidebar.
+      ---@param picker table?
+      local function pin_explorer_wins(picker)
+        if not picker or not picker.layout then return end
+        local function pin_win(w)
+          if w and w.win and vim.api.nvim_win_is_valid(w.win) then
+            pcall(vim.api.nvim_set_option_value, "winpinned", true, { win = w.win })
+          end
+        end
+        pin_win(picker.layout.root)
+        for _, w in ipairs(picker.layout.box_wins or {}) do pin_win(w) end
+        for _, w in pairs(picker.layout.wins or {}) do pin_win(w) end
+      end
+
       --- Open or re-root the file explorer without toggling an already open one closed.
       ---@param opts? { cwd?: string, focus?: boolean }
       local function open_explorer(opts)
@@ -1091,6 +1105,7 @@ require("lazy").setup({
           if opts.focus then
             picker:focus("list")
           end
+          pin_explorer_wins(picker)
         else
           local p = Snacks.explorer.open({
             cwd = dir,
@@ -1098,7 +1113,10 @@ require("lazy").setup({
           })
           -- Show the layout immediately instead of waiting for the async finder's 10 ms progress
           -- timer, so Explorer_Get() and sidebar width fixes see the window right away.
-          if p and not p.closed then p:show() end
+          if p and not p.closed then
+            p:show()
+            pin_explorer_wins(p)
+          end
         end
         if _G.Fix_Sidebar_Widths then vim.schedule(_G.Fix_Sidebar_Widths) end
       end
@@ -1894,6 +1912,9 @@ require("lazy").setup({
               focus = "list",
               jump = { close = false },
               format = explorer_format,
+              on_show = function(picker)
+                pin_explorer_wins(picker)
+              end,
               layout = {
                 preset = "sidebar",
                 preview = false,
@@ -1955,6 +1976,7 @@ require("lazy").setup({
               win = {
                 input = {
                   b = { miniindentscope_disable = true },
+                  wo = { winpinned = true },
                   keys = {
                     ["<Esc>"] = { "explorer_input_cancel", mode = { "n", "i" } },
                     ["q"] = "explorer_input_cancel",
@@ -1971,6 +1993,7 @@ require("lazy").setup({
                     signcolumn = "yes:1",
                     fillchars = "eob: ",
                     winbar = "",
+                    winpinned = true,
                   },
                   keys = {
                     ["q"] = { "explorer_return", desc = "Return to code" },
@@ -4180,9 +4203,13 @@ vim.opt.updatetime = 300 -- Faster CursorHold, for diagnostic popups.
 vim.opt.undofile = true -- Persist undo history across sessions.
 vim.opt.undolevels = 10000
 vim.opt.scrolloff = 8
+vim.opt.scrolloffpad = 1
 vim.opt.sidescrolloff = 8
 vim.opt.splitright = true
 vim.opt.splitbelow = true
+vim.opt.switchbuf = "useopen,uselast"
+vim.opt.shortmess:append("u")
+vim.opt.previewpopup = "border:rounded"
 vim.opt.cursorline = true
 vim.opt.inccommand = "split"
 vim.opt.mouse = "a"
@@ -4233,7 +4260,7 @@ vim.diagnostic.config({
   update_in_insert = false,
 })
 
-vim.api.nvim_create_autocmd("TextYankPost", {
+vim.api.nvim_create_autocmd({ "TextYankPost", "TextPutPost" }, {
   group = vim.api.nvim_create_augroup("YankHighlight", { clear = true }),
   callback = function() vim.hl.hl_op({ timeout = 150 }) end,
 })
@@ -4260,6 +4287,7 @@ local function fix_sidebar_widths()
   if tree_win and vim.api.nvim_win_is_valid(tree_win) then
     pcall(vim.api.nvim_win_resize, tree_win, 35, -1, { anchor = "left" })
     pcall(vim.api.nvim_set_option_value, "winfixwidth", true, { win = tree_win })
+    pcall(vim.api.nvim_set_option_value, "winpinned", true, { win = tree_win })
     local picker = _G.Explorer_Get and _G.Explorer_Get()
     if picker and picker.layout and picker.layout:valid() then
       pcall(function() picker.layout:update() end)
@@ -4268,13 +4296,27 @@ local function fix_sidebar_widths()
   if aerial_win and vim.api.nvim_win_is_valid(aerial_win) then
     pcall(vim.api.nvim_win_resize, aerial_win, 35, -1, { anchor = "right" })
     pcall(vim.api.nvim_set_option_value, "winfixwidth", true, { win = aerial_win })
+    pcall(vim.api.nvim_set_option_value, "winpinned", true, { win = aerial_win })
   end
 end
 
 _G.Fix_Sidebar_Widths = fix_sidebar_widths
 
+local sidebar_group = vim.api.nvim_create_augroup("SidebarWidths", { clear = true })
+vim.api.nvim_create_autocmd("FileType", {
+  group = sidebar_group,
+  pattern = { "snacks_layout_box", "aerial" },
+  desc = "Pin Explorer and Aerial sidebars so :only does not close them",
+  callback = function(args)
+    for _, win in ipairs(vim.fn.win_findbuf(args.buf)) do
+      if vim.api.nvim_win_is_valid(win) and vim.api.nvim_win_get_config(win).relative == "" then
+        pcall(vim.api.nvim_set_option_value, "winpinned", true, { win = win })
+      end
+    end
+  end,
+})
 vim.api.nvim_create_autocmd({ "VimResized" }, {
-  group = vim.api.nvim_create_augroup("SidebarWidths", { clear = true }),
+  group = sidebar_group,
   desc = "Preserve fixed sidebar width ratio for Explorer and Aerial",
   callback = function()
     vim.schedule(fix_sidebar_widths)
