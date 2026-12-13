@@ -34,7 +34,7 @@ Close it with `?`, `q` or `<leader>w`. The leader key is `Space`: press it and w
 | `<leader>w` | Close the file (and its split) |
 | `<C-h>` `<C-j>` `<C-k>` `<C-l>` | Focus the pane left / below / above / right |
 | `<M-e>` / `<M-S-e>` | Cycle focus: file, outline, tree (forward / reverse) |
-| `<leader>e` | Toggle the file explorer (NvimTree) |
+| `<leader>e` | Toggle the file explorer (Snacks Explorer) |
 | `<leader>a` | Toggle the code outline (Aerial) |
 | `<leader>xx` | Toggle the diagnostics panel (Trouble) |
 

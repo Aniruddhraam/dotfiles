@@ -89,7 +89,7 @@ Rust files that no `mod` declaration reaches yet are still analysed. rust-analyz
 | Area | Plugins |
 | --- | --- |
 | Appearance | tokyonight (OLED, transparent), lualine, bufferline, dropbar, noice (also draws the input prompts next to the cursor), nvim-highlight-colors, mini.indentscope, nvim-scrollbar, smear-cursor |
-| Navigation | nvim-tree, aerial (code outline), fzf-lua, flash, which-key |
+| Navigation | snacks.nvim (file explorer), aerial (code outline), fzf-lua, flash, which-key |
 | Editing | blink.cmp, mini.pairs, mini.bufremove, conform, treesitter |
 | Git | gitsigns, lazygit (in a floating terminal) |
 | Diagnostics and debugging | trouble, nvim-dap with dap-ui and delve (Go) |
@@ -100,9 +100,9 @@ Most plugins load lazily, on a command, key, filetype, or `VeryLazy`. `image.nvi
 
 ### Key features
 
-- **Projects and sessions.** The dashboard and auto-session save and restore tabs and buffers per project. `<leader>p` restores an active project, and `<leader>fp` opens a recent one in NvimTree.
-- **Sidebar layout.** NvimTree and Aerial keep fixed widths and never take over the window when the last file closes. `<M-e>` and `<M-S-e>` cycle focus between the tree, the code window and the outline.
-- **Tool progress.** Work that never arrives as LSP progress shows in the bottom-right corner in the same style: formatter runs (black, oxfmt, rustfmt and the rest), slow diagnostic re-checks after an edit (such as texlab's), jupytext and LibreOffice conversions, NvimTree background deletes, and lazy.nvim's update check.
+- **Projects and sessions.** The dashboard and auto-session save and restore tabs and buffers per project. `<leader>p` restores an active project, and `<leader>fp` opens a recent one in the file explorer.
+- **Sidebar layout.** The file explorer (Snacks Explorer) and Aerial keep fixed widths and never take over the window when the last file closes. `<M-e>` and `<M-S-e>` cycle focus between the tree, the code window and the outline.
+- **Tool progress.** Work that never arrives as LSP progress shows in the bottom-right corner in the same style: formatter runs (black, oxfmt, rustfmt and the rest), slow diagnostic re-checks after an edit (such as texlab's), jupytext and LibreOffice conversions, explorer background deletes, and lazy.nvim's update check.
 - **Notebooks.** `.ipynb` files open as `py:percent` scripts through jupytext and are converted back on save. Molten runs cells inline.
 - **Python indentation.** Enter indents like Vim's own Python indent: one level after a colon, a hanging indent inside brackets, and a dedent after `return`, `pass`, `break`, `continue` and `raise`. Brackets and `#` inside strings and comments are ignored, including in a docstring that is not closed yet, so `if c == "(":` no longer pushes the next line under the `(`.
 - **Rust comments.** Enter or `o` on a line that ends in a comment, such as `println!("hi"); // note`, starts a normal line at the code's indent instead of another `//` under the first one. Lines that start with `//`, `///` or `//!` still continue the comment.
@@ -155,7 +155,7 @@ Debugging (Go/delve) uses `<leader>d…`:
 | `du` / `dr` / `de` | Toggle the UI / REPL / evaluate an expression |
 | `dq` | Terminate the session |
 
-Search is literal by default: `/` (and `?` in Visual mode) are prefixed with `\V`. In Normal mode `?` opens the shortcuts sheet, so search backward with `/` and `N`. In NvimTree, Aerial and Trouble, help is on `g?`.
+Search is literal by default: `/` (and `?` in Visual mode) are prefixed with `\V`. In Normal mode `?` opens the shortcuts sheet, so search backward with `/` and `N`. In the file explorer, Aerial and Trouble, help is on `g?`.
 
 ### Commands
 
