@@ -9,7 +9,7 @@
 -- file on first use.
 
 local api, fn = vim.api, vim.fn
-local nonnil = vim.nonnil or vim.F.if_nil -- vim.nonnil is 0.13+
+local nonnil = vim.nonnil
 
 local M = {}
 
@@ -339,14 +339,14 @@ function Terminal:_spawn()
   by_buf[buf] = self
 
   if config.open_mapping then
-    vim.keymap.set("t", config.open_mapping, function() M.toggle() end, { buffer = buf, silent = true, desc = "Toggle Terminal" })
+    vim.keymap.set("t", config.open_mapping, function() M.toggle() end, { buf = buf, silent = true, desc = "Toggle Terminal" })
   end
-  api.nvim_create_autocmd("BufEnter", { group = group, buffer = buf, nested = true, callback = function() self:_on_enter() end })
-  api.nvim_create_autocmd("WinLeave", { group = group, buffer = buf, callback = function() self:_on_leave() end })
-  api.nvim_create_autocmd("TermClose", { group = group, buffer = buf, callback = function() self:_remove() end })
+  api.nvim_create_autocmd("BufEnter", { group = group, buf = buf, nested = true, callback = function() self:_on_enter() end })
+  api.nvim_create_autocmd("WinLeave", { group = group, buf = buf, callback = function() self:_on_leave() end })
+  api.nvim_create_autocmd("TermClose", { group = group, buf = buf, callback = function() self:_remove() end })
   api.nvim_create_autocmd("BufWipeout", {
     group = group,
-    buffer = buf,
+    buf = buf,
     callback = function()
       by_buf[buf] = nil
       self:_remove()
