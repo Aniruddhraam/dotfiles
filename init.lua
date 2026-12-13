@@ -5220,11 +5220,15 @@ vim.keymap.set({ 'c', 't' }, '<C-z>', '<Nop>', { noremap = true, silent = true, 
 vim.keymap.set('n', '<C-y>', '<C-r>', { noremap = true, silent = true, desc = "Redo" })
 vim.keymap.set('i', '<C-y>', '<C-o><C-r>', { noremap = true, silent = true, desc = "Redo (Insert)" })
 vim.keymap.set({ 'v', 'x', 's' }, '<C-y>', '<Esc><C-r>', { noremap = true, silent = true, desc = "Redo" })
---- Smart escape: stop any active snippet, clear search highlights, and return to Normal mode.
+local multicursor_ns = vim.api.nvim_create_namespace("nvim.multicursor")
+
+--- Smart escape: stop any active snippet, clear search highlights and multicursors, and return to
+--- Normal mode.
 local function smart_escape()
   if vim.snippet and vim.snippet.active() then
     pcall(vim.snippet.stop)
   end
+  vim.api.nvim_buf_clear_namespace(0, multicursor_ns, 0, -1)
   vim.cmd("nohlsearch")
   local mode = vim.api.nvim_get_mode().mode
   if mode ~= "n" then
