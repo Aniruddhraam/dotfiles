@@ -3130,12 +3130,12 @@ require("lazy").setup({
   },
 
   -- Jupyter: inline cell execution and output (molten-nvim). It loads on its commands and keys
-  -- only: a python filetype trigger loaded it, with image.nvim, alongside the first Python buffer
-  -- of every session, although the remote plugin does nothing until a kernel is started.
+  -- only: a python filetype trigger loaded it alongside the first Python buffer of every session,
+  -- although the remote plugin does nothing until a kernel is started. Inline plots go through
+  -- lua/load_image_nvim.lua on top of Neovim 0.13's `vim.ui.img`.
   {
     "benlubas/molten-nvim",
     version = "^1.0.0",
-    dependencies = { "3rd/image.nvim" },
     cmd = { "MoltenInit", "MoltenEvaluateCell", "MoltenReevaluateCell", "MoltenDelete", "MoltenShowOutput" },
     build = ":UpdateRemotePlugins",
     init = function()
@@ -3239,45 +3239,6 @@ require("lazy").setup({
   { "folke/which-key.nvim", event = "VeryLazy", config = function() require("which-key").setup({ delay = 500, win = { border = "rounded" } }) end },
   { "lewis6991/gitsigns.nvim", event = "VeryLazy", config = function() require("gitsigns").setup({ current_line_blame = false, max_file_length = 20000, current_line_blame_opts = { delay = 500, virt_text_pos = 'eol' } }) end,
     keys = { { "<leader>gb", "<cmd>Gitsigns toggle_current_line_blame<CR>", desc = "Toggle Line Blame" } },
-  },
-
-  -- Image viewer (image.nvim, Kitty graphics protocol); loads only when an image file is opened
-  {
-    "3rd/image.nvim",
-    event = {
-      "BufReadCmd *.png", "BufReadCmd *.jpg", "BufReadCmd *.jpeg", "BufReadCmd *.gif", "BufReadCmd *.webp",
-      "BufReadCmd *.avif", "BufReadCmd *.bmp", "BufReadCmd *.tiff", "BufReadCmd *.ico", "BufReadCmd *.svg",
-      "BufReadPre *.png", "BufReadPre *.jpg", "BufReadPre *.jpeg", "BufReadPre *.gif", "BufReadPre *.webp",
-      "BufReadPre *.avif", "BufReadPre *.bmp", "BufReadPre *.tiff", "BufReadPre *.ico", "BufReadPre *.svg",
-    },
-    config = function()
-      require("image").setup({
-        backend = "kitty",
-        processor = "magick_cli",
-        max_width_window_percentage = 90,
-        max_height_window_percentage = 80,
-        window_overlap_clear_enabled = false,
-        editor_only_render_when_focused = false,
-        tmux_show_only_in_active_window = false,
-        ignore_download_error = true,
-        hijack_file_patterns = { "*.png", "*.jpg", "*.jpeg", "*.gif", "*.webp", "*.avif", "*.bmp", "*.tiff", "*.ico", "*.svg" },
-      })
-
-      -- Keymaps for image buffers
-      vim.api.nvim_create_autocmd("FileType", {
-        pattern = "image_nvim",
-        callback = function(args)
-          vim.keymap.set("n", "q", "<cmd>bdelete!<CR>", { buf = args.buf, silent = true, desc = "Close Image" })
-          vim.keymap.set("n", "o", function()
-            local path = vim.api.nvim_buf_get_name(args.buf)
-            if path ~= "" then
-              local _, err = vim.ui.open(path)
-              if err then vim.notify("Could not open " .. path .. ": " .. err, vim.log.levels.ERROR) end
-            end
-          end, { buf = args.buf, silent = true, desc = "Open in OS Viewer" })
-        end,
-      })
-    end,
   },
 
   -- Markdown rendering in the buffer (render-markdown.nvim)
@@ -5710,16 +5671,37 @@ vim.api.nvim_create_autocmd("BufReadCmd", { group = binary_group, pattern = "*.d
 -- Unknown extensions: check the first 8 KB for NUL bytes. This also applies the large-file guard to
 -- text files.
 local LARGE_FILE_BYTES = 2 * 1024 * 1024
--- Image formats that image.nvim renders (see its hijack_file_patterns). Their headers contain NUL
--- bytes, so the sniff below would reject them before image.nvim gets a chance to display them.
-local ext_image = ext_set({ "png", "jpg", "jpeg", "gif", "webp", "avif", "bmp", "tiff", "ico" })
+-- Image viewer and local Markdown inline images on top of Neovim 0.13's `vim.ui.img`
+-- (lua/vim_img.lua). Loads lazily on the first image file or Markdown buffer.
+local img_patterns = { "*.png", "*.jpg", "*.jpeg", "*.gif", "*.webp", "*.avif", "*.bmp", "*.tiff", "*.ico", "*.svg" }
+local img_viewer_group = vim.api.nvim_create_augroup("VimImgViewer", { clear = true })
+vim.api.nvim_create_autocmd("BufReadCmd", {
+  group = img_viewer_group,
+  pattern = img_patterns,
+  callback = function(args)
+    require("vim_img").open_image_buffer(args.buf, vim.fn.fnamemodify(args.match, ":p"))
+  end,
+})
+vim.api.nvim_create_autocmd({ "BufWinEnter", "BufWritePost", "InsertLeave" }, {
+  group = img_viewer_group,
+  pattern = "*.md",
+  callback = function(args)
+    if vim.bo[args.buf].filetype == "markdown" then
+      require("vim_img").refresh_markdown(args.buf)
+    end
+  end,
+})
+
+-- Image formats that lua/vim_img.lua renders. Their headers contain NUL bytes, so the binary sniff
+-- below must skip them before the viewer displays them.
+local ext_image = ext_set({ "png", "jpg", "jpeg", "gif", "webp", "avif", "bmp", "tiff", "ico", "svg" })
 vim.api.nvim_create_autocmd("BufReadPre", {
   group = binary_group,
   callback = function(args)
     local path = vim.fn.fnamemodify(args.match, ":p")
     -- pdfpreview.nvim handles PDFs with its own BufReadCmd.
     if path:match("%.pdf$") then return end
-    -- image.nvim renders image formats itself.
+    -- lua/vim_img.lua renders image formats itself.
     if ext_image[(path:match("%.([^./]+)$") or ""):lower()] then return end
     local stat = vim.uv.fs_stat(path)
     if not stat or stat.type ~= "file" then return end
