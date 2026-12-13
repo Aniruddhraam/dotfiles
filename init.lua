@@ -187,11 +187,41 @@ require("lazy").setup({
           hl.TabLineFill = { bg = "NONE" }
           hl.TabLineSel = { bg = "NONE" }
 
-          -- Sidebars (nvim-tree, aerial)
-          hl.NvimTreeNormal = { bg = "NONE" }
-          hl.NvimTreeNormalNC = { bg = "NONE" }
-          hl.NvimTreeWinSeparator = { fg = "#292e42", bg = "NONE" }
-          hl.NvimTreeEndOfBuffer = { fg = "NONE", bg = "NONE" }
+          -- Sidebars (snacks explorer, aerial)
+          hl.SnacksNormal = { bg = "NONE" }
+          hl.SnacksNormalNC = { bg = "NONE" }
+          hl.SnacksWinSeparator = { fg = "#292e42", bg = "NONE" }
+          hl.SnacksEndOfBuffer = { fg = "NONE", bg = "NONE" }
+          hl.SnacksPicker = { bg = "NONE" }
+          hl.SnacksPickerList = { bg = "NONE" }
+          hl.SnacksPickerListCursorLine = { bg = "#292e42" }
+          hl.SnacksPickerBox = { bg = "NONE" }
+          hl.SnacksPickerInput = { bg = "NONE" }
+          hl.SnacksPickerBorder = { fg = c.border_highlight or c.blue, bg = "NONE" }
+          hl.SnacksPickerTitle = { fg = c.blue, bg = "NONE", bold = true }
+          hl.SnacksPickerInputBorder = { fg = c.border_highlight or c.blue, bg = "NONE" }
+          hl.SnacksPickerInputTitle = { fg = c.blue, bg = "NONE", bold = true }
+          hl.SnacksPickerBoxTitle = { fg = c.blue, bg = "NONE", bold = true }
+          hl.SnacksPickerPreview = { bg = "NONE" }
+          hl.SnacksPickerPreviewBorder = { fg = c.border_highlight or c.blue, bg = "NONE" }
+          hl.SnacksPickerPreviewTitle = { fg = c.magenta, bg = "NONE", bold = true }
+          hl.SnacksPickerTree = { fg = c.fg_gutter }
+          hl.SnacksPickerDirectory = { fg = c.blue }
+          hl.SnacksExplorerRoot = { fg = c.blue, bold = true }
+          hl.SnacksExplorerOpened = { bg = c.bg_highlight }
+          hl.SnacksExplorerSpecial = { fg = c.purple, underline = true }
+          hl.SnacksExplorerSymlink = { fg = c.blue }
+          hl.SnacksExplorerCopied = { link = "SpellRare" }
+          hl.SnacksExplorerCut = { link = "SpellBad" }
+          hl.SnacksPickerGitStatusModified = { fg = c.git.change }
+          hl.SnacksPickerGitStatusAdded = { fg = c.git.add }
+          hl.SnacksPickerGitStatusUntracked = { fg = c.git.add }
+          hl.SnacksPickerGitStatusDeleted = { fg = c.git.delete }
+          hl.SnacksPickerGitStatusIgnored = { fg = c.comment, italic = true }
+          hl.SnacksPickerGitStatusStaged = { fg = c.orange }
+          hl.SnacksPickerGitStatusUnmerged = { fg = c.orange }
+          hl.SnacksPickerGitStatusRenamed = { fg = c.cyan }
+          hl.SnacksPickerGitStatusCopied = { fg = c.cyan }
 
           hl.AerialNormal = { bg = "NONE" }
           hl.AerialNormalNC = { bg = "NONE" }
@@ -301,7 +331,7 @@ require("lazy").setup({
         -- Aerial loads on first use, so there is nothing to close until it has been loaded.
         -- Requiring it here would load it just to close nothing.
         if package.loaded["aerial"] then pcall(function() require("aerial").close() end) end
-        pcall(function() require("nvim-tree.api").tree.close() end)
+        if _G.Explorer_Close then _G.Explorer_Close() end
         vim.cmd("silent! wall") -- Save modified buffers before the session is written.
         -- Name the session explicitly after the project root, so it cannot depend on a stale cwd.
         local root = _G.Pin_Project_Root() and _G._project_root or nil
@@ -323,13 +353,11 @@ require("lazy").setup({
         -- Clear the session name so the next project does not overwrite this one.
         vim.v.this_session = ""
         _G._project_root = nil
-        -- Leave the old project's directory. nvim-tree keeps its explorer after closing and
-        -- re-roots on DirChanged, so a lingering cwd would resurface the old project's tree in the
-        -- next one.
+        -- Leave the old project's directory so the explorer does not reopen on a stale root.
         vim.cmd("cd " .. vim.fn.fnameescape(vim.fn.expand("~")))
       end
 
-      --- Open a project directory in NvimTree and focus the main code window.
+      --- Open a project directory in the file explorer and focus the main code window.
       ---@param dir string Project directory (a file path falls back to its parent directory)
       _G.Open_Project_Directory = function(dir)
         if not dir or dir == "" then return end
@@ -352,24 +380,14 @@ require("lazy").setup({
         -- always agree.
         _G._project_root = vim.fn.getcwd(-1, -1)
 
-        -- 1. Open NvimTree at the new root without focusing it.
-        local ok, tree_api = pcall(require, "nvim-tree.api")
-        if ok then
-          tree_api.tree.open({ path = dir, focus = false })
-          pcall(tree_api.tree.change_root, dir)
-          pcall(tree_api.tree.reload)
-        else
-          vim.cmd("NvimTreeOpen " .. vim.fn.fnameescape(dir))
-        end
-
-        -- 2. Focus the main code window, replacing the alpha dashboard with a fresh buffer if it is
-        -- showing.
+        -- 1. Focus the main code window, replacing the alpha dashboard with a fresh buffer first
+        -- so statusline/tabline bars and the explorer's main-window reference initialize cleanly.
         for _, win in ipairs(vim.api.nvim_list_wins()) do
           if vim.api.nvim_win_is_valid(win) then
             local buf = vim.api.nvim_win_get_buf(win)
             local ft = vim.bo[buf].filetype
             local cfg = vim.api.nvim_win_get_config(win)
-            if cfg.relative == "" and ft ~= "NvimTree" and ft ~= "aerial" and ft ~= "terminals" and ft ~= "trouble" then
+            if cfg.relative == "" and not (_G.Is_Explorer_Ft and _G.Is_Explorer_Ft(ft)) and ft ~= "aerial" and ft ~= "terminals" and ft ~= "trouble" then
               vim.api.nvim_set_current_win(win)
               if ft == "alpha" then
                 local scratch = vim.api.nvim_create_buf(true, false)
@@ -380,9 +398,14 @@ require("lazy").setup({
             end
           end
         end
+
+        -- 2. Open the file explorer at the new root without focusing it.
+        if _G.Explorer_Open then
+          _G.Explorer_Open({ cwd = _G._project_root, focus = false })
+        end
       end
 
-      --- Pick a saved project or session and open it directly in NvimTree.
+      --- Pick a saved project or session and open it directly in the file explorer.
       _G.Open_Project_In_Tree = function()
         local status_ok, fzf = pcall(require, "fzf-lua")
         if not status_ok then return end
@@ -622,10 +645,10 @@ require("lazy").setup({
       })
 
       -- Keep the dashboard clean: no statusline or tab bar while it is the only thing on screen
-      -- (sidebars aside). They come back once it closes or a file opens beside it, as NvimTree does
-      -- when it cannot reuse the dashboard window. lualine and bufferline load later (VeryLazy) and
-      -- switch their bars back on, so a non-zero value seen while the dashboard is up is the one to
-      -- restore.
+      -- (sidebars aside). They come back once it closes or a file opens beside it, as the file
+      -- explorer does when it cannot reuse the dashboard window. lualine and bufferline load later
+      -- (VeryLazy) and switch their bars back on, so a non-zero value seen while the dashboard is
+      -- up is the one to restore.
       local saved_bars = nil
       local function sync_dashboard_bars()
         local has_dashboard, has_file = false, false
@@ -647,6 +670,10 @@ require("lazy").setup({
           if saved_bars.laststatus and vim.o.laststatus == 0 then vim.o.laststatus = saved_bars.laststatus end
           if saved_bars.showtabline and vim.o.showtabline == 0 then vim.o.showtabline = saved_bars.showtabline end
           saved_bars = nil
+          local picker = _G.Explorer_Get and _G.Explorer_Get()
+          if picker and picker.layout and picker.layout:valid() then
+            pcall(function() picker.layout:update() end)
+          end
         end
       end
 
@@ -654,13 +681,13 @@ require("lazy").setup({
         pattern = "AlphaReady",
         callback = function()
           -- Closing the last file (as <leader>h does before opening the dashboard) leaves an empty,
-          -- hidden [No Name] buffer, which would linger in the tab bar. Wipe it, unless NvimTree or
-          -- Aerial is open: the layout guard would react to the deletion by closing Aerial or
-          -- opening a new empty split beside NvimTree.
+          -- hidden [No Name] buffer, which would linger in the tab bar. Wipe it, unless the file
+          -- explorer or Aerial is open: the layout guard would react to the deletion by closing
+          -- Aerial or opening a new empty split beside the explorer.
           local has_sidebar = false
           for _, win in ipairs(vim.api.nvim_list_wins()) do
             local ft = vim.bo[vim.api.nvim_win_get_buf(win)].filetype
-            if ft == "NvimTree" or ft == "aerial" then has_sidebar = true end
+            if (_G.Is_Explorer_Ft and _G.Is_Explorer_Ft(ft)) or ft == "aerial" then has_sidebar = true end
           end
           if not has_sidebar then
             for _, buf in ipairs(vim.api.nvim_list_bufs()) do
@@ -737,7 +764,7 @@ require("lazy").setup({
               local buf = vim.api.nvim_win_get_buf(win)
               local ft = vim.bo[buf].filetype
               local name = vim.api.nvim_buf_get_name(buf)
-              if ft ~= "NvimTree" and ft ~= "aerial" and ft ~= "terminals" and ft ~= "trouble" and ft ~= "alpha" and name ~= "" then
+              if not (_G.Is_Explorer_Ft and _G.Is_Explorer_Ft(ft)) and ft ~= "aerial" and ft ~= "terminals" and ft ~= "trouble" and ft ~= "alpha" and name ~= "" then
                 table.insert(file_wins, win)
               end
             end
@@ -775,7 +802,7 @@ require("lazy").setup({
         -- found to replace".
         preserve_buffer_on_restore = function(bufnr) return vim.bo[bufnr].filetype == "notify" end,
         pre_save_cmds = {
-          "NvimTreeClose",
+          function() if _G.Explorer_Close then _G.Explorer_Close() end end,
           -- Aerial loads on first use; its AerialClose command would load it on every save.
           function() if package.loaded["aerial"] then pcall(vim.cmd, "AerialClose") end end,
           function() pcall(vim.cmd, "Trouble close") end,
@@ -794,7 +821,7 @@ require("lazy").setup({
             if vim.fn.isdirectory(root) ~= 1 then root = vim.fn.getcwd() end
             vim.cmd("cd " .. vim.fn.fnameescape(root))
             _G._project_root = vim.fn.getcwd(-1, -1)
-            vim.cmd("NvimTreeOpen " .. vim.fn.fnameescape(_G._project_root))
+            if _G.Explorer_Open then _G.Explorer_Open({ cwd = _G._project_root, focus = false }) end
           end,
           clean_unnamed_buffers,
         },
@@ -973,14 +1000,130 @@ require("lazy").setup({
     end,
   },
 
-  -- File explorer (nvim-tree)
+  -- File explorer (snacks.nvim)
   {
-    "nvim-tree/nvim-tree.lua",
-    event = "VeryLazy",
-    cmd = { "NvimTreeToggle", "NvimTreeOpen", "NvimTreeFocus", "NvimTreeFindFile", "NvimTreeCollapse", "NvimTreeRefresh" },
+    "folke/snacks.nvim",
+    priority = 1000,
+    lazy = false,
     dependencies = { "nvim-tree/nvim-web-devicons" },
     config = function()
       local is_win = vim.fn.has("win32") == 1
+      local explorer_filetypes = {
+        snacks_layout_box = true,
+        snacks_picker_list = true,
+        snacks_picker_input = true,
+        snacks_picker_preview = true,
+      }
+
+      --- Check whether a filetype belongs to the Snacks explorer layout.
+      ---@param ft? string
+      ---@return boolean
+      local function is_explorer_ft(ft)
+        return ft ~= nil and explorer_filetypes[ft] == true
+      end
+      _G.Is_Explorer_Ft = is_explorer_ft
+
+      --- Return the active Snacks explorer picker on the current tab, if open.
+      ---@return snacks.Picker?
+      local function get_explorer()
+        if not package.loaded["snacks"] then return nil end
+        local ok, pickers = pcall(function() return Snacks.picker.get({ source = "explorer" }) end)
+        return ok and pickers and pickers[1] or nil
+      end
+      _G.Explorer_Get = get_explorer
+
+      --- Check whether a window is a normal code pane (not a sidebar, terminal, dashboard, or float).
+      ---@param win? integer
+      ---@return boolean
+      local function is_normal_code_win(win)
+        if not win or not vim.api.nvim_win_is_valid(win) then return false end
+        if vim.api.nvim_win_get_config(win).relative ~= "" then return false end
+        local ft = vim.bo[vim.api.nvim_win_get_buf(win)].filetype
+        return not is_explorer_ft(ft) and ft ~= "aerial" and ft ~= "terminals" and ft ~= "trouble" and ft ~= "alpha"
+      end
+
+      --- Close all open Snacks explorer pickers synchronously so session saves and dashboard
+      --- transitions never see a lingering sidebar split.
+      local function close_explorer()
+        if not package.loaded["snacks"] then return end
+        local ok, pickers = pcall(function() return Snacks.picker.get({ source = "explorer", tab = false }) end)
+        if not ok or not pickers then return end
+        for _, picker in ipairs(pickers) do
+          local in_picker = picker:is_focused()
+          local main = picker.main
+          pcall(function() picker:close() end)
+          -- picker:close() defers layout:close() to vim.schedule(); close it now so :mksession
+          -- and AlphaReady see the final window layout immediately.
+          if picker.layout and not picker.layout.closed then
+            pcall(function() picker.layout:close() end)
+          end
+          if in_picker and main and vim.api.nvim_win_is_valid(main) and vim.api.nvim_get_current_win() ~= main then
+            pcall(vim.api.nvim_set_current_win, main)
+          end
+        end
+      end
+      _G.Explorer_Close = close_explorer
+
+      --- Refresh the active explorer tree and visible list, if open.
+      local function refresh_explorer()
+        local picker = get_explorer()
+        if not picker then return end
+        local Tree = require("snacks.explorer.tree")
+        local Actions = require("snacks.explorer.actions")
+        Tree:refresh(picker:cwd())
+        Actions.update(picker, { refresh = true })
+      end
+      _G.Explorer_Refresh = refresh_explorer
+
+      --- Open or re-root the file explorer without toggling an already open one closed.
+      ---@param opts? { cwd?: string, focus?: boolean }
+      local function open_explorer(opts)
+        opts = opts or {}
+        local dir = opts.cwd and vim.fs.normalize(vim.fn.expand(opts.cwd)) or vim.fs.normalize(vim.fn.getcwd())
+        local picker = get_explorer()
+        if picker then
+          if picker:cwd() ~= dir then
+            picker:set_cwd(dir)
+            local Tree = require("snacks.explorer.tree")
+            Tree:refresh(dir)
+            picker:find({ refresh = true })
+          end
+          if opts.focus then
+            picker:focus("list")
+          end
+        else
+          local p = Snacks.explorer.open({
+            cwd = dir,
+            enter = opts.focus == true,
+          })
+          -- Show the layout immediately instead of waiting for the async finder's 10 ms progress
+          -- timer, so Explorer_Get() and sidebar width fixes see the window right away.
+          if p and not p.closed then p:show() end
+        end
+        if _G.Fix_Sidebar_Widths then vim.schedule(_G.Fix_Sidebar_Widths) end
+      end
+      _G.Explorer_Open = open_explorer
+
+      --- Focus the file explorer, opening it first if closed.
+      local function focus_explorer()
+        local picker = get_explorer()
+        if picker then
+          picker:focus("list")
+        else
+          open_explorer({ cwd = _G._project_root or vim.fn.getcwd(), focus = true })
+        end
+      end
+      _G.Explorer_Focus = focus_explorer
+
+      --- Toggle the file explorer sidebar open or closed.
+      local function toggle_explorer()
+        if get_explorer() then
+          close_explorer()
+        else
+          open_explorer({ cwd = _G._project_root or vim.fn.getcwd(), focus = true })
+        end
+      end
+      _G.Explorer_Toggle = toggle_explorer
 
       --- Delete a buffer without closing windows or corrupting the sidebar layout.
       ---@param bufnr? integer Buffer number to delete (defaults to the current buffer)
@@ -994,7 +1137,8 @@ require("lazy").setup({
           -- internal `:bdelete!` never fires. Reopening the same PDF would then reuse stale extmark
           -- state and error. Wipe the buffer directly instead, but first move every window off it
           -- onto another open buffer (falling back to a scratch buffer): with a sidebar open, the
-          -- replacement that `:bdelete!` picks can be an empty buffer and shift focus to NvimTree.
+          -- replacement that `:bdelete!` picks can be an empty buffer and shift focus to the
+          -- explorer.
           for _, win in ipairs(vim.fn.win_findbuf(bufnr)) do
             if vim.api.nvim_win_is_valid(win) then
               -- Trust the window's alternate buffer only if it is loaded. A PDF opened through the
@@ -1044,16 +1188,11 @@ require("lazy").setup({
         -- 2. Check whether any normal code buffer is still visible.
         local has_code_win = false
         for _, win in ipairs(vim.api.nvim_list_wins()) do
-          if vim.api.nvim_win_is_valid(win) then
-            local cfg = vim.api.nvim_win_get_config(win)
-            if cfg.relative == "" then
-              local b = vim.api.nvim_win_get_buf(win)
-              local ft = vim.api.nvim_get_option_value("filetype", { buf = b })
-              local name = vim.api.nvim_buf_get_name(b)
-              if ft ~= "NvimTree" and ft ~= "aerial" and ft ~= "terminals" and ft ~= "trouble" and ft ~= "alpha" and name ~= "" then
-                has_code_win = true
-                break
-              end
+          if is_normal_code_win(win) then
+            local b = vim.api.nvim_win_get_buf(win)
+            if vim.api.nvim_buf_get_name(b) ~= "" then
+              has_code_win = true
+              break
             end
           end
         end
@@ -1064,11 +1203,8 @@ require("lazy").setup({
           pcall(function() require("aerial").close() end)
         end
 
-        -- 4. Reload NvimTree and restore the fixed sidebar widths.
-        local ok_tree, tree_api = pcall(require, "nvim-tree.api")
-        if ok_tree and tree_api.tree.is_visible() then
-          pcall(tree_api.tree.reload)
-        end
+        -- 4. Refresh the explorer and restore the fixed sidebar widths.
+        refresh_explorer()
         if _G.Fix_Sidebar_Widths then
           vim.schedule(_G.Fix_Sidebar_Widths)
         end
@@ -1076,20 +1212,13 @@ require("lazy").setup({
 
       _G.Safe_Delete_Buffer = safe_delete_buffer
 
-      --- Find a normal code window (not NvimTree or Aerial), creating one if needed.
+      --- Find a normal code window (not the explorer or Aerial), creating one if needed.
       ---@return integer winid The window ID of the code window
       local function ensure_code_window()
         for _, win in ipairs(vim.api.nvim_list_wins()) do
-          if vim.api.nvim_win_is_valid(win) then
-            local cfg = vim.api.nvim_win_get_config(win)
-            if cfg.relative == "" then
-              local buf = vim.api.nvim_win_get_buf(win)
-              local ft = vim.api.nvim_get_option_value("filetype", { buf = buf })
-              if ft ~= "NvimTree" and ft ~= "aerial" and ft ~= "terminals" and ft ~= "trouble" and ft ~= "alpha" then
-                vim.api.nvim_set_current_win(win)
-                return win
-              end
-            end
+          if is_normal_code_win(win) then
+            vim.api.nvim_set_current_win(win)
+            return win
           end
         end
 
@@ -1113,14 +1242,16 @@ require("lazy").setup({
             if cfg.relative == "" then
               local buf = vim.api.nvim_win_get_buf(win)
               local ft = vim.api.nvim_get_option_value("filetype", { buf = buf })
-              if ft == "NvimTree" then
+              if ft == "snacks_layout_box" then
+                -- Use `vnew` rather than `vsplit` so the new pane starts with a normal buffer and
+                -- does not inherit snacks_layout_box's buffer or fixbuf autocmds.
                 vim.api.nvim_win_call(win, function()
-                  vim.cmd("rightbelow vsplit")
+                  vim.cmd("rightbelow vnew")
                 end)
                 local new_win = vim.api.nvim_get_current_win()
-                local scratch = vim.api.nvim_create_buf(true, false)
-                vim.api.nvim_win_set_buf(new_win, scratch)
                 pcall(vim.api.nvim_set_option_value, "winfixwidth", false, { win = new_win })
+                local picker = get_explorer()
+                if picker then picker.main = new_win end
                 if _G.Fix_Sidebar_Widths then vim.schedule(_G.Fix_Sidebar_Widths) end
                 return new_win
               end
@@ -1128,11 +1259,8 @@ require("lazy").setup({
           end
         end
 
-        vim.cmd("vsplit")
-        local new_win = vim.api.nvim_get_current_win()
-        local scratch = vim.api.nvim_create_buf(true, false)
-        vim.api.nvim_win_set_buf(new_win, scratch)
-        return new_win
+        vim.cmd("vnew")
+        return vim.api.nvim_get_current_win()
       end
 
       _G.Ensure_Code_Window = ensure_code_window
@@ -1232,29 +1360,284 @@ require("lazy").setup({
       _G.Async_Delete_Path = async_delete_single
       _G.Async_Delete_Paths = async_delete_multiple
 
-      --- NvimTree delete action that runs in the background (marked nodes, else the node under the
-      --- cursor). Replaces the blocking synchronous delete on `d` and `D`.
-      ---@param node? table NvimTree node to delete (defaults to the node under the cursor)
-      local function nvim_tree_async_remove(node)
-        local api = require("nvim-tree.api")
-        local marks = api.marks.list()
+      -- Track loaded listed buffers so opened files keep nvim-tree's full-row background highlight.
+      local open_files = {} ---@type table<string, boolean>
+      local open_refresh_pending = false
+
+      --- Rebuild the opened-files lookup table and redraw the explorer list if visible.
+      local function sync_open_files()
+        open_refresh_pending = false
+        local next_open = {}
+        for _, buf in ipairs(vim.api.nvim_list_bufs()) do
+          if vim.api.nvim_buf_is_valid(buf) and vim.bo[buf].buflisted and vim.bo[buf].buftype == "" and vim.api.nvim_buf_is_loaded(buf) then
+            local name = vim.api.nvim_buf_get_name(buf)
+            if name ~= "" then
+              next_open[vim.fs.normalize(name)] = true
+            end
+          end
+        end
+        open_files = next_open
+        local picker = get_explorer()
+        if picker and picker.list and picker.list.win and picker.list.win:valid() then
+          picker.list.dirty = true
+          pcall(function() picker.list:render() end)
+        end
+      end
+
+      local function schedule_open_files_sync()
+        if open_refresh_pending then return end
+        open_refresh_pending = true
+        vim.schedule(sync_open_files)
+      end
+
+      vim.api.nvim_create_autocmd({ "BufAdd", "BufDelete", "BufWipeout", "BufWinEnter", "BufUnload" }, {
+        group = vim.api.nvim_create_augroup("SnacksExplorerOpenFiles", { clear = true }),
+        callback = schedule_open_files_sync,
+      })
+
+      -- Internal copy/cut clipboard matching nvim-tree's `c` / `x` / `p` workflow.
+      local clipboard = { mode = nil, paths = {} } ---@type { mode: "copy"|"cut"|nil, paths: table<string, boolean> }
+
+      local function redraw_explorer(picker)
+        if picker and picker.list and picker.list.win and picker.list.win:valid() then
+          picker.list.dirty = true
+          pcall(function() picker.list:render() end)
+        end
+      end
+
+      local special_files = { ["Cargo.toml"] = true, ["Makefile"] = true, ["README.md"] = true, ["readme.md"] = true }
+      local diag_undercurl_hl = {
+        [vim.diagnostic.severity.ERROR] = "DiagnosticUnderlineError",
+        [vim.diagnostic.severity.WARN] = "DiagnosticUnderlineWarn",
+        [vim.diagnostic.severity.INFO] = "DiagnosticUnderlineInfo",
+        [vim.diagnostic.severity.HINT] = "DiagnosticUnderlineHint",
+      }
+      local expand_skip_dirs = {
+        [".git"] = true, ["node_modules"] = true, ["target"] = true, [".venv"] = true,
+        ["build"] = true, ["dist"] = true, ["__pycache__"] = true,
+        [".ccls-cache"] = true, [".zig-cache"] = true,
+      }
+
+      --- Resolve the git filename highlight matching nvim-tree's palette (no right-aligned icons).
+      ---@param item snacks.picker.explorer.Item
+      ---@param basename string
+      ---@return string?
+      local function explorer_git_hl(item, basename)
+        if not item.status or basename == ".git" then return nil end
+        local status = require("snacks.picker.source.git").git_status(item.status)
+        if status.unmerged then return "SnacksPickerGitStatusUnmerged" end
+        if status.staged then return "SnacksPickerGitStatusStaged" end
+        return "SnacksPickerGitStatus" .. status.status:sub(1, 1):upper() .. status.status:sub(2)
+      end
+
+      --- Format explorer rows identically to nvim-tree: root label, inline folder arrows, indent
+      --- guides, nvim-web-devicons by basename, git filename colors, opened-file bg, and
+      --- diagnostic undercurls without right-aligned icons. Overlay highlights are emitted as
+      --- separate extmarks over the same byte range so Neovim combines fg, bg, underline, and
+      --- undercurl cleanly.
+      ---@param item snacks.picker.explorer.Item
+      ---@param picker snacks.Picker
+      ---@return snacks.picker.Highlight[]
+      local function explorer_format(item, picker)
+        local ret = {} ---@type snacks.picker.Highlight[]
+        if not item.file then return ret end
+
+        local byte_col = 0
+        local function push(text, hl_group, field)
+          local start_col = byte_col
+          ret[#ret + 1] = { text, hl_group, field = field }
+          byte_col = byte_col + #text
+          return start_col, byte_col
+        end
+        local function overlay(start_col, end_col, hl_group)
+          if hl_group then
+            ret[#ret + 1] = { col = start_col, end_col = end_col, hl_group = hl_group }
+          end
+        end
+
+        -- Root folder row (`~/.config/nvim/..` in bold blue).
+        if not item.parent then
+          push(vim.fn.fnamemodify(item.file, ":~:s?$?/..?"), "SnacksExplorerRoot", "file")
+          return ret
+        end
+
+        -- Collect ancestors from depth 1 down to item.parent (excluding root at depth 0).
+        local ancestors = {}
+        local cur = item.parent
+        while cur and cur.parent do
+          table.insert(ancestors, 1, cur)
+          cur = cur.parent
+        end
+        local depth = #ancestors + 1
+
+        -- Build indent prefix matching nvim-tree (`inline_arrows = true`, no vertical edge at depth 1).
+        local indent = {}
+        for i, anc in ipairs(ancestors) do
+          if i == 1 then
+            indent[#indent + 1] = "  "
+          else
+            indent[#indent + 1] = anc.last and "  " or "│ "
+          end
+        end
+        if item.dir then
+          indent[#indent + 1] = item.open and " " or " "
+        elseif depth == 1 then
+          indent[#indent + 1] = "  "
+        else
+          indent[#indent + 1] = item.last and "└ " or "├ "
+        end
+        push(table.concat(indent), "SnacksPickerTree")
+
+        local basename = vim.fn.fnamemodify(item.file, ":t")
+        if basename == "" then basename = item.file end
+        local norm_path = vim.fs.normalize(item.file)
+        local is_open = not item.dir and open_files[norm_path] == true
+        local is_symlink = item.type == "link"
+
+        -- Icon lookup: folder glyphs match nvim-tree; files use nvim-web-devicons by basename.
+        local icon, icon_hl
+        if item.dir then
+          if is_symlink then
+            icon = ""
+          else
+            local Tree = require("snacks.explorer.tree")
+            local node = Tree:node(item.file)
+            local is_empty = node and node.expanded and next(node.children) == nil
+            if item.open then
+              icon = is_empty and "" or ""
+            else
+              icon = is_empty and "" or ""
+            end
+          end
+          icon_hl = "SnacksPickerDirectory"
+        else
+          local ok_dev, devicons = pcall(require, "nvim-web-devicons")
+          if ok_dev then
+            local ext = basename:match("%.([^.]+)$")
+            icon, icon_hl = devicons.get_icon(basename, ext, { default = true })
+          end
+          icon = icon or ""
+        end
+
+        local icon_start, icon_end = push(icon, icon_hl)
+        if is_open then overlay(icon_start, icon_end, "SnacksExplorerOpened") end
+        push(" ")
+
+        -- Base filename / folder highlight, then layered overlays for git, opened, diagnostics,
+        -- and clipboard marks.
+        local base_hl
+        if item.dir then
+          base_hl = "SnacksPickerDirectory"
+        elseif special_files[basename] then
+          base_hl = "SnacksExplorerSpecial"
+        elseif is_symlink then
+          base_hl = "SnacksExplorerSymlink"
+        end
+
+        local name_start, name_end = push(basename, base_hl, "file")
+        overlay(name_start, name_end, explorer_git_hl(item, basename))
+        if is_open then overlay(name_start, name_end, "SnacksExplorerOpened") end
+        if item.severity and diag_undercurl_hl[item.severity] then
+          overlay(name_start, name_end, diag_undercurl_hl[item.severity])
+        end
+        if clipboard.paths[norm_path] then
+          overlay(name_start, name_end, clipboard.mode == "cut" and "SnacksExplorerCut" or "SnacksExplorerCopied")
+        end
+
+        if is_symlink then
+          local target = vim.uv.fs_readlink(item.file)
+          if target then
+            push(" ➛ ", "SnacksPickerDelim")
+            push(target, "SnacksExplorerSymlink")
+          end
+        end
+
+        return ret
+      end
+
+      --- Open a file item in a guaranteed code window (with optional split/tab command).
+      ---@param cmd? string Edit command ("split" | "vsplit" | "tab")
+      local function explorer_jump_with(cmd)
+        return function(picker, item, action)
+          if not item or item.dir then return end
+          if picker.input.filter.meta.searching then
+            picker.input:set("", "")
+          end
+          if not is_normal_code_win(picker.main) then
+            picker.main = ensure_code_window()
+          end
+          local act = cmd and { cmd = cmd } or action
+          Snacks.picker.actions.jump(picker, item, act)
+          if _G.Fix_Sidebar_Widths then vim.schedule(_G.Fix_Sidebar_Widths) end
+        end
+      end
+
+      --- Confirm action: root goes up, folders toggle, files open in the last focused code pane.
+      local function explorer_confirm(picker, item, action)
+        if not item then return end
+        local Actions = require("snacks.explorer.actions")
+        local Tree = require("snacks.explorer.tree")
+        if not item.parent then
+          return Actions.actions.explorer_up(picker)
+        end
+        if item.dir then
+          if picker.input.filter.meta.searching then
+            return Actions.update(picker, { target = item.file })
+          end
+          Tree:toggle(item.file)
+          return Actions.update(picker, { refresh = true })
+        end
+        return explorer_jump_with(nil)(picker, item, action)
+      end
+
+      --- Return focus from the explorer to the main code window without closing the sidebar.
+      local function explorer_return_to_code(picker)
+        if vim.api.nvim_get_mode().mode:match("^[iR]") then vim.cmd("stopinsert") end
+        if is_normal_code_win(picker.main) then
+          vim.api.nvim_set_current_win(picker.main)
+          return
+        end
+        ensure_code_window()
+      end
+
+      --- Focus the window to the right of the explorer sidebar (keeps <C-l> working from the float).
+      local function explorer_focus_right(picker)
+        if picker.layout and picker.layout.root and picker.layout.root:valid() then
+          local right_win = vim.api.nvim_win_call(picker.layout.root.win, function()
+            vim.cmd("wincmd l")
+            return vim.api.nvim_get_current_win()
+          end)
+          if right_win and right_win ~= picker.layout.root.win and vim.api.nvim_win_is_valid(right_win) then
+            vim.api.nvim_set_current_win(right_win)
+            return
+          end
+        end
+        explorer_return_to_code(picker)
+      end
+
+      --- Background trash delete for selected items (or the item under the cursor), matching
+      --- nvim-tree's `d` and `D` actions.
+      local function explorer_async_delete(picker)
+        local Actions = require("snacks.explorer.actions")
+        local Tree = require("snacks.explorer.tree")
+        local selected = picker:selected()
         local targets = {}
 
-        if #marks > 0 then
-          for _, m in ipairs(marks) do
-            if m.absolute_path then
-              table.insert(targets, m.absolute_path)
+        if #selected > 0 then
+          for _, item in ipairs(selected) do
+            if item.file and item.parent then
+              targets[#targets + 1] = item.file
             end
           end
         else
-          local target_node = node or api.tree.get_node_under_cursor()
-          if target_node and target_node.absolute_path then
-            table.insert(targets, target_node.absolute_path)
+          local item = picker:current()
+          if item and item.file and item.parent then
+            targets[#targets + 1] = item.file
           end
         end
 
         if #targets == 0 then
-          vim.notify("No file or folder selected for deletion", vim.log.levels.WARN, { title = "NvimTree" })
+          vim.notify("No file or folder selected for deletion", vim.log.levels.WARN, { title = "Explorer" })
           return
         end
 
@@ -1270,116 +1653,396 @@ require("lazy").setup({
         vim.ui.input({ prompt = prompt_msg }, function(choice)
           if choice and (choice:lower() == "y" or choice:lower() == "yes") then
             async_delete_multiple(targets, function()
-              if #marks > 0 then
-                api.marks.clear()
+              for _, p in ipairs(targets) do
+                clipboard.paths[vim.fs.normalize(p)] = nil
+                Tree:refresh(vim.fs.dirname(p))
               end
-              api.tree.reload()
+              if not picker.closed then
+                if #selected > 0 then picker.list:set_selected() end
+                Tree:refresh(picker:cwd())
+                Actions.update(picker, { refresh = true })
+              end
             end)
           end
         end)
       end
 
-      require("nvim-tree").setup({
-        -- Follow cwd changes so the tree always matches the project root.
-        sync_root_with_cwd = true,
-        on_attach = function(bufnr)
-          local api = require("nvim-tree.api")
-          api.config.mappings.default_on_attach(bufnr)
-          vim.keymap.set("n", "q", "<cmd>wincmd p<CR>", { buffer = bufnr, noremap = true, silent = true, desc = "Return to code" })
+      --- Create a new file or directory using vim.ui.input (drawn at the cursor by noice).
+      local function explorer_add_input(picker)
+        local Actions = require("snacks.explorer.actions")
+        local Tree = require("snacks.explorer.tree")
+        local base_dir = picker:dir()
+        vim.ui.input({ prompt = 'Create file or dir (trailing "/" for dir): ' }, function(value)
+          if not value or value:match("^%s*$") then return end
+          local path = vim.fs.normalize(base_dir .. "/" .. value)
+          local is_file = value:sub(-1) ~= "/"
+          local dir = is_file and vim.fs.dirname(path) or path
+          if is_file and vim.uv.fs_stat(path) then
+            vim.notify("File already exists: " .. path, vim.log.levels.WARN, { title = "Explorer" })
+            return
+          end
+          vim.fn.mkdir(dir, "p")
+          if is_file then
+            local f = io.open(path, "w")
+            if f then f:close() end
+          end
+          Tree:open(dir)
+          Tree:refresh(dir)
+          if not picker.closed then
+            Actions.update(picker, { target = path, refresh = true })
+          end
+        end)
+      end
 
-          -- Replace the blocking delete on `d` and `D` with the background delete. `nowait` (which
-          -- nvim-tree's own mappings set) keeps `d` from waiting out 'timeoutlen' for the global
-          -- `dgg` mapping.
-          vim.keymap.set("n", "d", nvim_tree_async_remove, { buffer = bufnr, noremap = true, silent = true, nowait = true, desc = "Async Delete (Background)" })
-          vim.keymap.set("n", "D", nvim_tree_async_remove, { buffer = bufnr, noremap = true, silent = true, nowait = true, desc = "Async Delete (Background)" })
-        end,
-        view = {
-          width = 35,
-          side = "left",
-          preserve_window_proportions = true,
+      --- Mark selected items (or current item) in the explorer clipboard for copy or cut.
+      ---@param mode "copy"|"cut"
+      local function explorer_clipboard_mark(mode)
+        return function(picker)
+          local items = picker:selected({ fallback = true })
+          local paths = {}
+          for _, item in ipairs(items) do
+            if item.file and item.parent then
+              paths[#paths + 1] = vim.fs.normalize(item.file)
+            end
+          end
+          if #paths == 0 then return end
+          if clipboard.mode ~= mode then
+            clipboard.mode = mode
+            clipboard.paths = {}
+          end
+          local added = 0
+          for _, p in ipairs(paths) do
+            if clipboard.paths[p] then
+              clipboard.paths[p] = nil
+            else
+              clipboard.paths[p] = true
+              added = added + 1
+            end
+          end
+          if next(clipboard.paths) == nil then clipboard.mode = nil end
+          if #picker:selected() > 0 then picker.list:set_selected() end
+          redraw_explorer(picker)
+          local label = mode == "cut" and "Cut" or "Copied"
+          local count = vim.tbl_count(clipboard.paths)
+          if count == 0 then
+            vim.notify("Cleared explorer clipboard", vim.log.levels.INFO, { title = "Explorer" })
+          elseif count == 1 and added == 1 then
+            vim.notify(label .. " " .. vim.fn.fnamemodify(paths[1], ":t"), vim.log.levels.INFO, { title = "Explorer" })
+          else
+            vim.notify(string.format("%s %d item(s)", label, count), vim.log.levels.INFO, { title = "Explorer" })
+          end
+        end
+      end
+
+      --- Paste copied or cut items into the directory under the cursor.
+      local function explorer_paste_clipboard(picker)
+        local Actions = require("snacks.explorer.actions")
+        local Tree = require("snacks.explorer.tree")
+        local paths = vim.tbl_keys(clipboard.paths)
+        if #paths == 0 then
+          return Actions.actions.explorer_paste(picker)
+        end
+        local target_dir = picker:dir()
+        if clipboard.mode == "cut" then
+          local last_to
+          for _, from in ipairs(paths) do
+            local to = vim.fs.normalize(target_dir .. "/" .. vim.fn.fnamemodify(from, ":t"))
+            if to ~= from then
+              Snacks.rename.rename_file({ from = from, to = to })
+              Tree:refresh(vim.fs.dirname(from))
+              last_to = to
+            end
+          end
+          clipboard.mode = nil
+          clipboard.paths = {}
+          Tree:refresh(target_dir)
+          Tree:open(target_dir)
+          Actions.update(picker, { target = last_to or target_dir, refresh = true })
+        else
+          Snacks.picker.util.copy(paths, target_dir)
+          Tree:refresh(target_dir)
+          Tree:open(target_dir)
+          Actions.update(picker, { target = target_dir, refresh = true })
+        end
+      end
+
+      --- Copy the filename, basename, relative path, or absolute path to the system clipboard.
+      ---@param kind "name"|"basename"|"relative"|"absolute"
+      local function explorer_yank_path(kind)
+        return function(picker, item)
+          if not item or not item.file then return end
+          local val
+          if kind == "name" then
+            val = vim.fn.fnamemodify(item.file, ":t")
+          elseif kind == "basename" then
+            val = vim.fn.fnamemodify(item.file, ":t:r")
+          elseif kind == "relative" then
+            local cwd = picker:cwd()
+            if item.file == cwd then
+              val = "."
+            elseif item.file:sub(1, #cwd + 1) == cwd .. "/" then
+              val = item.file:sub(#cwd + 2)
+            else
+              val = vim.fn.fnamemodify(item.file, ":.")
+            end
+          else
+            val = item.file
+          end
+          vim.fn.setreg("+", val)
+          vim.fn.setreg('"', val)
+          vim.notify("Copied: " .. val, vim.log.levels.INFO, { title = "Explorer" })
+        end
+      end
+
+      --- Expand directories under the root (capped at 300, skipping heavy build/cache dirs).
+      local function explorer_expand_all(picker)
+        local Actions = require("snacks.explorer.actions")
+        local Tree = require("snacks.explorer.tree")
+        local root = Tree:find(picker:cwd())
+        local expanded_count = 0
+        local max_dirs = 300
+        local function visit(node)
+          if expanded_count >= max_dirs then return end
+          if node ~= root and expand_skip_dirs[node.name] then return end
+          if node.dir then
+            node.open = true
+            Tree:expand(node)
+            expanded_count = expanded_count + 1
+            for _, child in pairs(node.children) do
+              if child.dir then visit(child) end
+            end
+          end
+        end
+        visit(root)
+        Actions.update(picker, { refresh = true })
+      end
+
+      --- Move cursor to the parent directory node, or among siblings of the current item.
+      ---@param mode "parent"|"first"|"last"|"prev"|"next"
+      local function explorer_sibling_nav(mode)
+        return function(picker, item)
+          if not item or not item.parent then return end
+          local parent_file = item.parent.file
+          local target_idx
+          if mode == "parent" then
+            for it, idx in picker:iter() do
+              if it.file == parent_file then
+                target_idx = idx
+                break
+              end
+            end
+          else
+            local siblings = {}
+            local cur_pos
+            for it, idx in picker:iter() do
+              if it.parent and it.parent.file == parent_file then
+                siblings[#siblings + 1] = idx
+                if it.file == item.file then cur_pos = #siblings end
+              end
+            end
+            if #siblings == 0 then return end
+            if mode == "first" then
+              target_idx = siblings[1]
+            elseif mode == "last" then
+              target_idx = siblings[#siblings]
+            elseif mode == "prev" and cur_pos then
+              target_idx = siblings[math.max(1, cur_pos - 1)]
+            elseif mode == "next" and cur_pos then
+              target_idx = siblings[math.min(#siblings, cur_pos + 1)]
+            end
+          end
+          if target_idx then picker.list:view(target_idx) end
+        end
+      end
+
+      require("snacks").setup({
+        explorer = {
+          enabled = true,
+          replace_netrw = true,
+          trash = true,
         },
-        actions = {
-          open_file = {
-            quit_on_open = false,
-            resize_window = false,
-            window_picker = {
-              -- Open files in the split that was focused last, instead of prompting for a letter.
-              enable = false,
-              picker = "default",
-              chars = "ABCDEFGHIJKLMNOPQRSTUVWXYZ1234567890",
-              exclude = {
-                filetype = { "notify", "lazy", "mason", "qf", "diff", "fugitive", "fugitiveblame", "aerial", "NvimTree", "terminals", "trouble", "alpha" },
-                buftype = { "nofile", "terminal", "help", "quickfix" },
+        picker = {
+          enabled = true,
+          ui_select = false, -- Keep fzf-lua as the vim.ui.select picker.
+          sources = {
+            explorer = {
+              hidden = true,
+              ignored = true,
+              follow_file = false,
+              watch = true,
+              diagnostics = true,
+              diagnostics_open = true,
+              git_status = true,
+              git_status_open = true,
+              git_untracked = true,
+              auto_close = false,
+              focus = "list",
+              jump = { close = false },
+              format = explorer_format,
+              layout = {
+                preset = "sidebar",
+                preview = false,
+                hidden = { "input" },
+                auto_hide = { "input" },
+                layout = {
+                  position = "left",
+                  width = 35,
+                  min_width = 35,
+                  border = "none",
+                },
+              },
+              actions = {
+                confirm = explorer_confirm,
+                explorer_split = explorer_jump_with("split"),
+                explorer_vsplit = explorer_jump_with("vsplit"),
+                explorer_tab = explorer_jump_with("tab"),
+                explorer_return = explorer_return_to_code,
+                explorer_focus_right = explorer_focus_right,
+                explorer_async_delete = explorer_async_delete,
+                explorer_add_input = explorer_add_input,
+                explorer_copy_mark = explorer_clipboard_mark("copy"),
+                explorer_cut_mark = explorer_clipboard_mark("cut"),
+                explorer_paste_clipboard = explorer_paste_clipboard,
+                explorer_copy_name = explorer_yank_path("name"),
+                explorer_copy_basename = explorer_yank_path("basename"),
+                explorer_copy_relpath = explorer_yank_path("relative"),
+                explorer_copy_abspath = explorer_yank_path("absolute"),
+                explorer_expand_all = explorer_expand_all,
+                explorer_parent = explorer_sibling_nav("parent"),
+                explorer_first_sibling = explorer_sibling_nav("first"),
+                explorer_last_sibling = explorer_sibling_nav("last"),
+                explorer_prev_sibling = explorer_sibling_nav("prev"),
+                explorer_next_sibling = explorer_sibling_nav("next"),
+                explorer_toggle_mark = function(picker) picker.list:select() end,
+                explorer_clear_filter = function(picker)
+                  if picker.input.filter.meta.searching or picker.input:get() ~= "" then
+                    picker.input:set("", "")
+                    picker:find()
+                  end
+                end,
+                explorer_escape = function(picker)
+                  if picker.input.filter.meta.searching or picker.input:get() ~= "" then
+                    picker.input:set("", "")
+                    picker:find()
+                  elseif #picker.list.selected > 0 then
+                    picker.list:set_selected()
+                  end
+                end,
+                explorer_input_cancel = function(picker)
+                  if vim.api.nvim_get_mode().mode:match("^[iR]") then vim.cmd("stopinsert") end
+                  if picker.input:get() ~= "" or picker.input.filter.meta.searching then
+                    picker.input:set("", "")
+                    picker:find()
+                  end
+                  picker:focus("list")
+                end,
+              },
+              win = {
+                input = {
+                  b = { miniindentscope_disable = true },
+                  keys = {
+                    ["<Esc>"] = { "explorer_input_cancel", mode = { "n", "i" } },
+                    ["q"] = "explorer_input_cancel",
+                    ["<C-c>"] = { "explorer_input_cancel", mode = { "n", "i" } },
+                    ["<M-u>"] = { "explorer_input_cancel", mode = { "n", "i" } },
+                    ["<M-j>"] = { "explorer_input_cancel", mode = { "n", "i" } },
+                    ["?"] = false,
+                    ["g?"] = "toggle_help_input",
+                  },
+                },
+                list = {
+                  b = { miniindentscope_disable = true },
+                  wo = {
+                    signcolumn = "yes:1",
+                    fillchars = "eob: ",
+                    winbar = "",
+                  },
+                  keys = {
+                    ["q"] = { "explorer_return", desc = "Return to code" },
+                    ["<Esc>"] = { "explorer_escape", desc = "Clear filter / selection" },
+                    ["?"] = false,
+                    ["g?"] = { "toggle_help_list", desc = "Help" },
+                    ["<C-h>"] = false,
+                    ["<C-j>"] = false,
+                    ["<C-k>"] = false,
+                    ["<C-l>"] = { "explorer_focus_right", desc = "Focus pane right" },
+                    ["<CR>"] = "confirm",
+                    ["o"] = "confirm",
+                    ["l"] = "confirm",
+                    ["<2-LeftMouse>"] = "confirm",
+                    ["<BS>"] = "explorer_close",
+                    ["h"] = "explorer_close",
+                    ["-"] = "explorer_up",
+                    ["<C-]>"] = "explorer_focus",
+                    ["."] = "explorer_focus",
+                    ["<C-v>"] = "explorer_vsplit",
+                    ["<C-x>"] = "explorer_split",
+                    ["<C-t>"] = "explorer_tab",
+                    ["a"] = { "explorer_add_input", desc = "Create File Or Directory" },
+                    ["r"] = "explorer_rename",
+                    ["d"] = { "explorer_async_delete", nowait = true, desc = "Async Delete (Background)" },
+                    ["D"] = { "explorer_async_delete", nowait = true, desc = "Async Delete (Background)" },
+                    ["c"] = { "explorer_copy_mark", desc = "Copy" },
+                    ["x"] = { "explorer_cut_mark", desc = "Cut" },
+                    ["p"] = { "explorer_paste_clipboard", desc = "Paste" },
+                    ["m"] = { "explorer_toggle_mark", desc = "Toggle Mark" },
+                    ["bmv"] = { "explorer_move", desc = "Move Marked" },
+                    ["y"] = { "explorer_copy_name", desc = "Copy Name" },
+                    ["Y"] = { "explorer_copy_relpath", desc = "Copy Relative Path" },
+                    ["gy"] = { "explorer_copy_abspath", desc = "Copy Absolute Path" },
+                    ["ge"] = { "explorer_copy_basename", desc = "Copy Basename" },
+                    ["s"] = { "explorer_open", desc = "Run System" },
+                    ["R"] = { "explorer_update", desc = "Refresh" },
+                    ["E"] = { "explorer_expand_all", desc = "Expand All" },
+                    ["W"] = { "explorer_close_all", desc = "Collapse All" },
+                    ["Z"] = { "explorer_close_all", desc = "Collapse All" },
+                    ["H"] = "toggle_hidden",
+                    ["I"] = "toggle_ignored",
+                    ["f"] = { "focus_input", desc = "Live Filter: Start" },
+                    ["/"] = { "focus_input", desc = "Live Filter: Start" },
+                    ["F"] = { "explorer_clear_filter", desc = "Live Filter: Clear" },
+                    ["P"] = { "explorer_parent", desc = "Parent Directory" },
+                    ["K"] = { "explorer_first_sibling", desc = "First Sibling" },
+                    ["J"] = { "explorer_last_sibling", desc = "Last Sibling" },
+                    ["<"] = { "explorer_prev_sibling", desc = "Previous Sibling" },
+                    [">"] = { "explorer_next_sibling", desc = "Next Sibling" },
+                    -- Shadow global Shift+L/B Visual-selection keys so they never put the tree in
+                    -- Visual mode.
+                    ["L"] = "<Nop>",
+                    ["B"] = "<Nop>",
+                    ["]c"] = "explorer_git_next",
+                    ["[c"] = "explorer_git_prev",
+                    ["]g"] = "explorer_git_next",
+                    ["[g"] = "explorer_git_prev",
+                    ["]e"] = "explorer_diagnostic_next",
+                    ["[e"] = "explorer_diagnostic_prev",
+                    ["]d"] = "explorer_diagnostic_next",
+                    ["[d"] = "explorer_diagnostic_prev",
+                  },
+                },
               },
             },
           },
         },
-        filesystem_watchers = {
-          enable = true,
-          debounce_delay = 150,
-          -- A list here would be Vim regexes passed to vim.fn.match(), so a Lua pattern such as
-          -- "%.venv" never matched and bare names matched anywhere in a path. Compare whole path
-          -- components instead (the directory itself or any parent).
-          ignore_dirs = (function()
-            local ignored = {
-              ["node_modules"] = true, ["target"] = true, [".git"] = true, [".venv"] = true,
-              ["build"] = true, ["dist"] = true, ["__pycache__"] = true,
-              [".ccls-cache"] = true, [".zig-cache"] = true,
-            }
-            return function(path)
-              for part in path:gmatch("[^/\\]+") do
-                if ignored[part] then return true end
-              end
-              return false
-            end
-          end)(),
-          -- 0 means unlimited. It keeps the watcher from being disabled during large directory
-          -- deletions (needed on Windows; matches the Linux default).
-          max_events = 0,
-        },
-        renderer = {
-          indent_markers = {
-            enable = true,
-            inline_arrows = true,
-            icons = {
-              corner = "└",
-              edge = "│",
-              item = "├",
-              bottom = "─",
-              none = " ",
-            },
-          },
-          highlight_git = true,
-          highlight_opened_files = "all",
-          highlight_diagnostics = true,
-          icons = {
-            show = {
-              -- No git status icons in the tree.
-              git = false,
-            },
-          },
-        },
-        filters = { dotfiles = false, git_ignored = false },
-        -- `git status` takes 2-63 ms in these projects, but nvim-tree times its git jobs on
-        -- Neovim's event loop. Opening several files at once can block the loop for 0.5-1.3 s,
-        -- and a job that finished long before still counts as timed out. After 5 timeouts
-        -- (a counter that never resets) nvim-tree turns git off for the rest of the session.
-        -- 2 s covers those stalls; a git that really hangs is still killed.
-        git = { timeout = 2000 },
       })
 
-      -- Re-rooting (a project switch, Close_Project's `cd ~`, a session restore) replaces the
-      -- explorer, but redraws the old one queued when buffers unloaded still run afterwards and
-      -- paint its root over the new tree. Only the current explorer may draw.
-      local ok_core, core = pcall(require, "nvim-tree.core")
-      local ok_renderer, Renderer = pcall(require, "nvim-tree.renderer")
-      if ok_core and ok_renderer and type(Renderer.draw) == "function" then
-        local draw = Renderer.draw
-        Renderer.draw = function(self, ...)
-          if self.explorer ~= core.get_explorer() then return end
-          return draw(self, ...)
-        end
-      end
+      -- Hide the search input box if focus leaves it while empty (e.g. clicking back into code).
+      vim.api.nvim_create_autocmd("WinLeave", {
+        group = vim.api.nvim_create_augroup("SnacksExplorerHideEmptyInput", { clear = true }),
+        callback = function()
+          if vim.bo.filetype ~= "snacks_picker_input" then return end
+          local picker = get_explorer()
+          if not picker or picker.closed then return end
+          vim.schedule(function()
+            if picker.closed or picker:is_focused() then return end
+            if picker.input:get() == "" and not picker.layout:is_hidden("input") then
+              picker:toggle("input", { enable = false })
+            end
+          end)
+        end,
+      })
+
+      sync_open_files()
     end,
   },
 
@@ -1399,7 +2062,7 @@ require("lazy").setup({
           right_mouse_command = function(bufnr) vim.schedule(function() _G.Close_File(bufnr) end) end,
           left_mouse_command = function(bufnr) _G.Show_Buffer(bufnr) end,
           offsets = {
-            { filetype = "NvimTree", text = "File Explorer", highlight = "Directory", separator = true },
+            { filetype = "snacks_layout_box", text = "File Explorer", highlight = "Directory", separator = true },
             { filetype = "aerial", text = "Code Structure", highlight = "Directory", separator = true }
           }
         },
@@ -2173,10 +2836,11 @@ require("lazy").setup({
         default = { "lsp", "path", "snippets", "buffer" },
       },
       cmdline = {
-        -- vim.ui.input prompts opened from nvim-tree (create, rename, trash) get no completion:
-        -- otherwise the buffer source shows the next word as ghost text while typing a name.
+        -- vim.ui.input prompts opened from the file explorer (create, rename, trash) get no
+        -- completion: otherwise the buffer source shows the next word as ghost text while typing a
+        -- name.
         sources = function()
-          if vim.fn.getcmdtype() == "@" and vim.bo.filetype == "NvimTree" then return {} end
+          if vim.fn.getcmdtype() == "@" and _G.Is_Explorer_Ft and _G.Is_Explorer_Ft(vim.bo.filetype) then return {} end
           return { "buffer", "cmdline" }
         end,
       },
@@ -2215,7 +2879,7 @@ require("lazy").setup({
     dependencies = { "nvim-tree/nvim-web-devicons" },
     opts = {
       modes = { diagnostics = { auto_preview = true } },
-      -- `?` opens the shortcuts sheet; move help to `g?`, as in NvimTree and Aerial.
+      -- `?` opens the shortcuts sheet; move help to `g?`, as in the file explorer and Aerial.
       keys = { ["?"] = false, ["g?"] = "help" },
     },
     keys = {
@@ -2666,7 +3330,10 @@ require("lazy").setup({
           "lazy",
           "mason",
           "neo-tree",
-          "NvimTree",
+          "snacks_layout_box",
+          "snacks_picker_list",
+          "snacks_picker_input",
+          "snacks_picker_preview",
           "notify",
           "terminals",
           "trouble",
@@ -3548,8 +4215,9 @@ vim.api.nvim_create_autocmd("TextYankPost", {
 
 -- Buffers where idle and focus autocmds (diagnostic float, checktime) must not run.
 local ignored_ft = {
-  [""] = true, NvimTree = true, aerial = true, terminals = true,
-  trouble = true, alpha = true, lazy = true, mason = true,
+  [""] = true, snacks_layout_box = true, snacks_picker_list = true,
+  snacks_picker_input = true, snacks_picker_preview = true,
+  aerial = true, terminals = true, trouble = true, alpha = true, lazy = true, mason = true,
 }
 local function is_ignored_buffer()
   local ft = vim.bo.filetype
@@ -3575,7 +4243,7 @@ vim.api.nvim_create_autocmd("CursorHold", {
   end,
 })
 
--- Keep NvimTree and Aerial at consistent widths across splits and resizes.
+-- Keep the file explorer and Aerial at consistent widths across splits and resizes.
 local function fix_sidebar_widths()
   local tree_win = nil
   local aerial_win = nil
@@ -3585,7 +4253,7 @@ local function fix_sidebar_widths()
       if cfg.relative == "" then
         local buf = vim.api.nvim_win_get_buf(win)
         local ft = vim.api.nvim_get_option_value("filetype", { buf = buf })
-        if ft == "NvimTree" then
+        if ft == "snacks_layout_box" then
           tree_win = win
         elseif ft == "aerial" then
           aerial_win = win
@@ -3597,6 +4265,10 @@ local function fix_sidebar_widths()
   if tree_win and vim.api.nvim_win_is_valid(tree_win) then
     pcall(vim.api.nvim_win_set_width, tree_win, 35)
     pcall(vim.api.nvim_set_option_value, "winfixwidth", true, { win = tree_win })
+    local picker = _G.Explorer_Get and _G.Explorer_Get()
+    if picker and picker.layout and picker.layout:valid() then
+      pcall(function() picker.layout:update() end)
+    end
   end
   if aerial_win and vim.api.nvim_win_is_valid(aerial_win) then
     pcall(vim.api.nvim_win_set_width, aerial_win, 35)
@@ -3608,14 +4280,14 @@ _G.Fix_Sidebar_Widths = fix_sidebar_widths
 
 vim.api.nvim_create_autocmd({ "VimResized" }, {
   group = vim.api.nvim_create_augroup("SidebarWidths", { clear = true }),
-  desc = "Preserve fixed sidebar width ratio for NvimTree and Aerial",
+  desc = "Preserve fixed sidebar width ratio for Explorer and Aerial",
   callback = function()
     vim.schedule(fix_sidebar_widths)
   end,
 })
 
 -- Layout guard: when the last normal buffer closes, keep the sidebars from taking over the layout
--- or being corrupted (NvimTree in particular).
+-- or being corrupted.
 local layout_guard_group = vim.api.nvim_create_augroup("SafeBufferLayoutGuard", { clear = true })
 vim.api.nvim_create_autocmd({ "BufDelete", "BufWipeout" }, {
   group = layout_guard_group,
@@ -3631,7 +4303,7 @@ vim.api.nvim_create_autocmd({ "BufDelete", "BufWipeout" }, {
           if cfg.relative == "" then
             local b = vim.api.nvim_win_get_buf(win)
             local ft = vim.api.nvim_get_option_value("filetype", { buf = b })
-            if ft == "NvimTree" then
+            if ft == "snacks_layout_box" then
               tree_win = win
             elseif ft == "aerial" then
               aerial_win = win
@@ -3647,14 +4319,15 @@ vim.api.nvim_create_autocmd({ "BufDelete", "BufWipeout" }, {
         pcall(function() require("aerial").close() end)
       end
 
-      -- If NvimTree is left with no normal window beside it, recreate the code window, so opening
-      -- files never splits or crushes NvimTree.
+      -- If the explorer is left with no normal window beside it, recreate the code window, so
+      -- opening files never splits or crushes the sidebar.
       if not has_normal_win and tree_win and vim.api.nvim_win_is_valid(tree_win) then
         vim.api.nvim_win_call(tree_win, function()
-          vim.cmd("rightbelow vsplit")
+          vim.cmd("rightbelow vnew")
           local new_win = vim.api.nvim_get_current_win()
-          local scratch = vim.api.nvim_create_buf(true, false)
-          vim.api.nvim_win_set_buf(new_win, scratch)
+          pcall(vim.api.nvim_set_option_value, "winfixwidth", false, { win = new_win })
+          local picker = _G.Explorer_Get and _G.Explorer_Get()
+          if picker then picker.main = new_win end
         end)
       end
 
@@ -4085,8 +4758,7 @@ vim.api.nvim_create_user_command("AsyncDelete", function(opts)
     if choice and (choice:lower() == "y" or choice:lower() == "yes") then
       if _G.Async_Delete_Path then
         _G.Async_Delete_Path(path, function()
-          local status_tree, tree_api = pcall(require, "nvim-tree.api")
-          if status_tree then pcall(tree_api.tree.reload) end
+          if _G.Explorer_Refresh then _G.Explorer_Refresh() end
         end)
       end
     end
@@ -4279,12 +4951,12 @@ vim.keymap.set('n', '<leader>fp', function() _G.Open_Project_In_Tree() end, { no
 vim.keymap.set("n", "<leader>a", function()
   -- From a sidebar, switch to the code window first.
   local ft = vim.bo.filetype
-  if ft == "NvimTree" or ft == "aerial" or ft == "terminals" or ft == "trouble" then
+  if (_G.Is_Explorer_Ft and _G.Is_Explorer_Ft(ft)) or ft == "aerial" or ft == "terminals" or ft == "trouble" then
     for _, win in ipairs(vim.api.nvim_list_wins()) do
       local buf = vim.api.nvim_win_get_buf(win)
       local wft = vim.api.nvim_get_option_value("filetype", { buf = buf })
       local cfg = vim.api.nvim_win_get_config(win)
-      if cfg.relative == "" and wft ~= "NvimTree" and wft ~= "aerial" and wft ~= "terminals" and wft ~= "trouble" and wft ~= "alpha" then
+      if cfg.relative == "" and not (_G.Is_Explorer_Ft and _G.Is_Explorer_Ft(wft)) and wft ~= "aerial" and wft ~= "terminals" and wft ~= "trouble" and wft ~= "alpha" then
         vim.api.nvim_set_current_win(win)
         break
       end
@@ -4300,15 +4972,15 @@ vim.keymap.set("n", "<leader>a", function()
   end
 end, { noremap = true, silent = true, desc = "Toggle Code Structure Sidebar" })
 
--- Toggle the file explorer sidebar (nvim-tree).
+-- Toggle the file explorer sidebar (snacks.nvim).
 vim.keymap.set("n", "<leader>e", function()
   -- With no active project (a file opened from the dashboard's Recent or Find), adopt the file's
   -- project first, so the tree roots there instead of wherever it was left.
   local file = vim.api.nvim_buf_get_name(0)
   if not _G._project_root and vim.bo.buftype == "" and vim.fn.filereadable(file) == 1 and _G.Open_Project_Directory then
     _G.Open_Project_Directory(vim.fs.root(file, ".git") or vim.fs.dirname(file))
-  else
-    vim.cmd("NvimTreeToggle")
+  elseif _G.Explorer_Toggle then
+    _G.Explorer_Toggle()
   end
   if _G.Fix_Sidebar_Widths then vim.schedule(_G.Fix_Sidebar_Widths) end
 end, { noremap = true, silent = true, desc = "Toggle File Explorer" })
@@ -4323,9 +4995,10 @@ vim.keymap.set('n', '<leader>h', function()
   vim.cmd("Alpha")
 end, { noremap = true, silent = true, desc = "Save & Return to Dashboard" })
 
--- Cycle focus between NvimTree, the code window, and Aerial (forward or reverse).
+-- Cycle focus between the file explorer, the code window, and Aerial (forward or reverse).
 local function cycle_panel_focus(reverse)
   local current_ft = vim.bo.filetype
+  local in_explorer = _G.Is_Explorer_Ft and _G.Is_Explorer_Ft(current_ft)
 
   -- Find the first normal (non-sidebar) code window.
   local function find_code_win()
@@ -4333,7 +5006,7 @@ local function cycle_panel_focus(reverse)
       local buf = vim.api.nvim_win_get_buf(win)
       local ft = vim.api.nvim_get_option_value("filetype", { buf = buf })
       local cfg = vim.api.nvim_win_get_config(win)
-      if cfg.relative == "" and ft ~= "NvimTree" and ft ~= "aerial" and ft ~= "terminals" and ft ~= "trouble" and ft ~= "alpha" then
+      if cfg.relative == "" and not (_G.Is_Explorer_Ft and _G.Is_Explorer_Ft(ft)) and ft ~= "aerial" and ft ~= "terminals" and ft ~= "trouble" and ft ~= "alpha" then
         return win
       end
     end
@@ -4357,8 +5030,9 @@ local function cycle_panel_focus(reverse)
   local code_win = find_code_win()
 
   if reverse then
-    -- Reverse: NvimTree -> Aerial -> Code -> NvimTree.
-    if current_ft == "NvimTree" then
+    -- Reverse: Explorer -> Aerial -> Code -> Explorer.
+    if in_explorer then
+      if vim.api.nvim_get_mode().mode:match("^[iR]") then vim.cmd("stopinsert") end
       if aerial_win then
         vim.api.nvim_set_current_win(aerial_win)
       elseif code_win then
@@ -4371,23 +5045,24 @@ local function cycle_panel_focus(reverse)
         vim.cmd("wincmd p")
       end
     else
-      vim.cmd("NvimTreeFocus")
+      if _G.Explorer_Focus then _G.Explorer_Focus() end
     end
   else
-    -- Forward: NvimTree -> Code -> Aerial -> NvimTree.
-    if current_ft == "NvimTree" then
+    -- Forward: Explorer -> Code -> Aerial -> Explorer.
+    if in_explorer then
+      if vim.api.nvim_get_mode().mode:match("^[iR]") then vim.cmd("stopinsert") end
       if code_win then
         vim.api.nvim_set_current_win(code_win)
       else
         vim.cmd("wincmd p")
       end
     elseif current_ft == "aerial" then
-      vim.cmd("NvimTreeFocus")
+      if _G.Explorer_Focus then _G.Explorer_Focus() end
     else
       if aerial_win then
         vim.api.nvim_set_current_win(aerial_win)
       else
-        vim.cmd("NvimTreeFocus")
+        if _G.Explorer_Focus then _G.Explorer_Focus() end
       end
     end
   end
@@ -4407,7 +5082,7 @@ vim.keymap.set({'n', 'i', 'v'}, '<M-S-e>', function() cycle_panel_focus(true) en
 local function is_code_win(win)
   if vim.api.nvim_win_get_config(win).relative ~= "" then return false end
   local ft = vim.bo[vim.api.nvim_win_get_buf(win)].filetype
-  return ft ~= "NvimTree" and ft ~= "aerial" and ft ~= "terminals" and ft ~= "trouble" and ft ~= "alpha"
+  return not (_G.Is_Explorer_Ft and _G.Is_Explorer_Ft(ft)) and ft ~= "aerial" and ft ~= "terminals" and ft ~= "trouble" and ft ~= "alpha"
 end
 
 --- Find another pane in the current tab that shows the buffer.
@@ -4483,18 +5158,18 @@ local pane_focus_group = vim.api.nvim_create_augroup("PaneFocusCursorline", { cl
 vim.api.nvim_create_autocmd({ "WinEnter", "BufWinEnter" }, { group = pane_focus_group, callback = set_pane_cursorline(true) })
 vim.api.nvim_create_autocmd("WinLeave", { group = pane_focus_group, callback = set_pane_cursorline(false) })
 
--- NvimTree is never typed into, so Insert mode there only blocks its keys. It stays on when the
--- tree is focused from Insert mode (Alt+e, a mouse click) or when a deferred startinsert lands on
--- it (closing the last terminal). The tree's prompts (create, rename, delete, live filter) are
--- floating buffers with their own filetypes, so they keep Insert mode.
-local tree_insert_group = vim.api.nvim_create_augroup("NvimTreeNoInsert", { clear = true })
+-- The explorer list is never typed into, so Insert mode there only blocks its keys. It stays on
+-- when the tree is focused from Insert mode (Alt+e, a mouse click) or when a deferred startinsert
+-- lands on it (closing the last terminal). Its filter input (`snacks_picker_input`) and
+-- vim.ui.input prompts (create, rename, delete) have their own filetypes, so they keep Insert mode.
+local tree_insert_group = vim.api.nvim_create_augroup("ExplorerNoInsert", { clear = true })
 vim.api.nvim_create_autocmd({ "BufEnter", "WinEnter", "InsertEnter" }, {
   group = tree_insert_group,
   callback = function()
-    if vim.bo.filetype ~= "NvimTree" then return end
+    if vim.bo.filetype ~= "snacks_picker_list" then return end
     -- Check once the mapping or click that moved focus has finished.
     vim.schedule(function()
-      if vim.bo.filetype == "NvimTree" and vim.api.nvim_get_mode().mode:match("^[iR]") then vim.cmd("stopinsert") end
+      if vim.bo.filetype == "snacks_picker_list" and vim.api.nvim_get_mode().mode:match("^[iR]") then vim.cmd("stopinsert") end
     end)
   end,
 })
@@ -4507,7 +5182,7 @@ local function get_normal_window_count()
     if config.relative == "" then
       local buf = vim.api.nvim_win_get_buf(win)
       local ft = vim.api.nvim_get_option_value("filetype", { buf = buf })
-      if ft ~= "NvimTree" and ft ~= "terminals" and ft ~= "trouble" and ft ~= "aerial" and ft ~= "alpha" then
+      if not (_G.Is_Explorer_Ft and _G.Is_Explorer_Ft(ft)) and ft ~= "terminals" and ft ~= "trouble" and ft ~= "aerial" and ft ~= "alpha" then
         count = count + 1
       end
     end
@@ -4550,7 +5225,7 @@ function _G.Close_File(bufnr)
 end
 
 vim.keymap.set('n', '<leader>w', function()
-  if vim.bo.filetype == "NvimTree" or vim.bo.filetype == "aerial" or vim.bo.filetype == "alpha" then return end
+  if (_G.Is_Explorer_Ft and _G.Is_Explorer_Ft(vim.bo.filetype)) or vim.bo.filetype == "aerial" or vim.bo.filetype == "alpha" then return end
   -- Help, quickfix, and other special windows: just close the pane.
   if vim.bo.buftype ~= "" and get_normal_window_count() > 1 then
     vim.cmd("close")
@@ -4765,13 +5440,13 @@ vim.keymap.set('c', '<M-W>',   '<S-Left>', { noremap = true, silent = true, desc
 -- Open the current file in the OS default viewer.
 vim.keymap.set('n', '<leader>o', function()
   local path = ""
-  if vim.bo.filetype == "NvimTree" then
-    local status_ok, api = pcall(require, "nvim-tree.api")
-    if status_ok then
-      local node = api.tree.get_node_under_cursor()
-      if node then path = node.absolute_path; if node.type == "file" then path = vim.fn.fnamemodify(path, ":h") end end
+  if _G.Is_Explorer_Ft and _G.Is_Explorer_Ft(vim.bo.filetype) then
+    local picker = _G.Explorer_Get and _G.Explorer_Get()
+    local item = picker and picker:current()
+    if item and item.file then
+      path = item.dir and item.file or vim.fn.fnamemodify(item.file, ":h")
     end
-    if path == "" then path = vim.fn.getcwd() end
+    if path == "" then path = (picker and picker:cwd()) or vim.fn.getcwd() end
   else path = vim.fn.expand('%:p') end
   if path == "" then return end
   if vim.fn.has('mac') == 1 then vim.fn.jobstart({ 'open', path }, { detach = true })
@@ -4861,10 +5536,10 @@ local function reject_binary(buf, path, msg)
     if not vim.api.nvim_buf_is_valid(buf) then return end
     -- Move every window off this buffer onto another open buffer first (falling back to a scratch
     -- buffer): with a sidebar open, the replacement that a raw force-delete picks can be an empty
-    -- buffer and shift focus onto NvimTree instead of another open file.
+    -- buffer and shift focus onto the explorer instead of another open file.
     for _, win in ipairs(vim.fn.win_findbuf(buf)) do
       if vim.api.nvim_win_is_valid(win) then
-        -- Trust the alternate buffer only if it is loaded (see the matching comment in nvim-tree's
+        -- Trust the alternate buffer only if it is loaded (see the matching comment in
         -- safe_delete_buffer for why an unloaded one is unsafe here).
         local altnr = vim.api.nvim_win_call(win, function() return vim.fn.bufnr("#") end)
         if altnr > 0 and altnr ~= buf and vim.fn.bufloaded(altnr) == 1 then
