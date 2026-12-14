@@ -156,17 +156,17 @@ local function python_indent(lnum)
     if parlnum > 0 then plindent, plnumstart = indent(parlnum), parlnum end
 
     -- The first line inside brackets gets the hanging indent; later ones follow the line above.
-    vim.fn.cursor(lnum, 1)
-    local p = search_bracket(lnum, "bW")
-    if p > 0 then
-      if p == plnum then
-        -- The search left the cursor on that bracket, so this looks for one around it.
+    -- Reuse `(par, parcol)` found above from `(lnum, 1)` instead of running a duplicate searchpairpos.
+    if par > 0 then
+      if par == plnum then
+        -- Move onto that bracket so the search looks for an enclosing outer bracket.
+        vim.fn.cursor(par, parcol)
         if search_bracket(lnum, "bW") > 0 then
           return indent(plnum) + amount("nested_paren", "shiftwidth()")
         end
         return indent(plnum) + amount("open_paren", "shiftwidth() * 2")
       end
-      if plnumstart == p then return indent(plnum) end
+      if plnumstart == par then return indent(plnum) end
       return plindent
     end
   end

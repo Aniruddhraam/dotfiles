@@ -24,16 +24,38 @@ if vim.loader then
   vim.loader.enable()
 end
 
--- Resume the garbage collector once the lazy plugins have finished loading.
+-- Resume the garbage collector once the lazy plugins have finished loading, with a tighter GC
+-- pause so LuaJIT RSS stays lean with smaller incremental sweeps.
 vim.api.nvim_create_autocmd("User", {
   pattern = "VeryLazy",
   once = true,
   callback = function()
     if collectgarbage then
       collectgarbage("restart")
+      collectgarbage("setpause", 130)
     end
   end,
 })
+
+-- Memoize vim.version(): the running Neovim binary's version never changes mid-session, yet
+-- vim.version() costs ~0.6 ms per call and some plugins (e.g. nvim-highlight-colors) invoke it on
+-- every scroll/edit inside an LSP loop. Preserve every field (including api_level/api_compatible/
+-- api_prerelease) and its metatable, returning a shallow copy so callers cannot mutate the cache.
+do
+  local v_mt = getmetatable(vim.version)
+  if v_mt and v_mt.__call then
+    local orig_call, cached_ver, cached_mt = v_mt.__call, nil, nil
+    v_mt.__call = function(self)
+      if not cached_ver then
+        cached_ver = orig_call(self)
+        cached_mt = getmetatable(cached_ver)
+      end
+      local copy = {}
+      for k, v in pairs(cached_ver) do copy[k] = v end
+      return cached_mt and setmetatable(copy, cached_mt) or copy
+    end
+  end
+end
 
 -- Disable bundled plugins this config does not use: archive handlers, tutor, netrw, dir, matchit,
 -- and matchparen. Only flags that Neovim 0.13's runtime checks are set: zipPlugin.vim was replaced
@@ -50,8 +72,8 @@ vim.g.loaded_netrwPlugin = 1
 vim.g.loaded_matchit = 1
 vim.g.loaded_matchparen = 1
 
--- Prepend per-user tool directories (local bin, Go, Cargo, npm, scoop) to PATH when they exist,
--- so tools installed there are found by the LSP and formatter integrations.
+-- Prepend per-user tool directories (local bin, Go, Cargo, pnpm, and on Windows npm/scoop) to PATH
+-- when they exist, so tools installed there are found by the LSP and formatter integrations.
 local is_win = vim.fn.has("win32") == 1
 local path_sep = is_win and ";" or ":"
 local extra_paths = {
@@ -59,11 +81,14 @@ local extra_paths = {
   vim.fn.expand("~/go/bin"),
   vim.fn.expand("~/.cargo/bin"),
   vim.fn.expand("~/.local/share/pnpm/bin"),
-  vim.fn.expand("~/AppData/Roaming/npm"),
-  vim.fn.expand("~/scoop/shims"),
 }
+if is_win then
+  extra_paths[#extra_paths + 1] = vim.fn.expand("~/AppData/Roaming/npm")
+  extra_paths[#extra_paths + 1] = vim.fn.expand("~/scoop/shims")
+end
 for _, p in ipairs(extra_paths) do
-  if vim.fn.isdirectory(p) == 1 and not string.find(vim.env.PATH, p, 1, true) then
+  local st = vim.uv.fs_stat(p)
+  if st and st.type == "directory" and not string.find(vim.env.PATH, p, 1, true) then
     vim.env.PATH = p .. path_sep .. vim.env.PATH
   end
 end
@@ -587,38 +612,59 @@ require("lazy").setup({
         end,
       })
 
+      -- Reuse a single libuv timer for the dashboard typewriter + clock instead of allocating a
+      -- fresh vim.defer_fn timer 83 times/sec, and sleep during pauses instead of busy-polling.
+      local alpha_timer = nil
+      local function stop_alpha_timer()
+        if alpha_timer then
+          pcall(alpha_timer.stop, alpha_timer)
+          if not alpha_timer:is_closing() then pcall(alpha_timer.close, alpha_timer) end
+          alpha_timer = nil
+        end
+      end
+
+      vim.api.nvim_create_autocmd("User", {
+          pattern = "AlphaClosed",
+          callback = stop_alpha_timer,
+      })
+
       vim.api.nvim_create_autocmd("User", {
           pattern = "AlphaReady",
           callback = function()
+              stop_alpha_timer()
               setup_alpha_key_handler(vim.api.nvim_get_current_buf())
               vim.b.miniindentscope_disable = true
               for i = 1, #logo do dashboard.section.header.val[i] = "" end
-              local row, col, pause_ticks = 1, 1, 0
+              local row, col, pause_until = 1, 1, 0
               local info_typed, info_col = false, 1
+              local timer = assert(vim.uv.new_timer())
+              alpha_timer = timer
 
               local function get_datetime() return os.date("%A, %d-%m-%Y  |  %H:%M:%S") end
 
               local function draw_frame()
-                  if vim.bo.filetype ~= "alpha" then return end
+                  if alpha_timer ~= timer or vim.bo.filetype ~= "alpha" then
+                      stop_alpha_timer()
+                      return
+                  end
+                  local now = vim.uv.now()
                   local needs_redraw = false
 
-                  if pause_ticks > 0 then
-                      pause_ticks = pause_ticks - 1
-                      if pause_ticks == 0 then
+                  if pause_until > 0 then
+                      if now >= pause_until then
+                          pause_until = 0
                           for i = 1, #logo do dashboard.section.header.val[i] = "" end
                           row, col, needs_redraw = 1, 1, true
                       end
-                  else
-                      if row <= #logo then
-                          local target_line = logo[row]
-                          col = col + 1
-                          if col > #target_line then col = #target_line end
-                          dashboard.section.header.val[row] = target_line:sub(1, col)
-                          needs_redraw = true
-                          if col >= #target_line then
-                              row, col = row + 1, 1
-                              if row > #logo then pause_ticks = 60 end
-                          end
+                  elseif row <= #logo then
+                      local target_line = logo[row]
+                      col = col + 1
+                      if col > #target_line then col = #target_line end
+                      dashboard.section.header.val[row] = target_line:sub(1, col)
+                      needs_redraw = true
+                      if col >= #target_line then
+                          row, col = row + 1, 1
+                          if row > #logo then pause_until = now + 720 end
                       end
                   end
 
@@ -630,15 +676,22 @@ require("lazy").setup({
                       end
                       info_section.val[1] = current_info:sub(1, info_col)
                       needs_redraw = true
-                  else
-                      if info_section.val[1] ~= current_info then
-                          info_section.val[1] = current_info
-                          needs_redraw = true
-                      end
+                  elseif info_section.val[1] ~= current_info then
+                      info_section.val[1] = current_info
+                      needs_redraw = true
                   end
 
                   if needs_redraw then pcall(vim.cmd.AlphaRedraw) end
-                  vim.defer_fn(draw_frame, 12)
+
+                  -- Type at 60 FPS (16 ms); during the logo pause sleep directly until either the
+                  -- pause ends or the clock's next whole-second boundary (max ~1-2 wakeups vs 60).
+                  local delay = 16
+                  if pause_until > 0 and info_typed then
+                      local remaining = math.max(16, pause_until - now)
+                      local sec_rem = 1000 - (now % 1000)
+                      delay = math.min(remaining, math.max(16, sec_rem))
+                  end
+                  timer:start(delay, 0, vim.schedule_wrap(draw_frame))
               end
               draw_frame()
           end,
@@ -708,7 +761,10 @@ require("lazy").setup({
         callback = function() vim.schedule(sync_dashboard_bars) end,
       })
       vim.api.nvim_create_autocmd({ "BufWinEnter", "WinClosed", "TabEnter", "ColorScheme" }, {
-        callback = function() vim.schedule(sync_dashboard_bars) end,
+        callback = function()
+          if not saved_bars and vim.bo.filetype ~= "alpha" then return end
+          vim.schedule(sync_dashboard_bars)
+        end,
       })
     end
   },
@@ -1451,13 +1507,18 @@ require("lazy").setup({
         [".ccls-cache"] = true, [".zig-cache"] = true,
       }
 
+      -- Lazy-cached modules hoisted outside explorer_format so rendering every visible row avoids
+      -- per-row require() and Vimscript bridge calls.
+      local cached_snacks_git, cached_snacks_tree, cached_devicons
+
       --- Resolve the git filename highlight matching nvim-tree's palette (no right-aligned icons).
       ---@param item snacks.picker.explorer.Item
       ---@param basename string
       ---@return string?
       local function explorer_git_hl(item, basename)
         if not item.status or basename == ".git" then return nil end
-        local status = require("snacks.picker.source.git").git_status(item.status)
+        if not cached_snacks_git then cached_snacks_git = require("snacks.picker.source.git") end
+        local status = cached_snacks_git.git_status(item.status)
         if status.unmerged then return "SnacksPickerGitStatusUnmerged" end
         if status.staged then return "SnacksPickerGitStatusStaged" end
         return "SnacksPickerGitStatus" .. status.status:sub(1, 1):upper() .. status.status:sub(2)
@@ -1494,22 +1555,24 @@ require("lazy").setup({
           return ret
         end
 
-        -- Collect ancestors from depth 1 down to item.parent (excluding root at depth 0).
+        -- Collect ancestors from item.parent up to depth 1, then iterate in reverse to avoid O(d^2)
+        -- table.insert(..., 1, cur) shifts on every row.
         local ancestors = {}
         local cur = item.parent
         while cur and cur.parent do
-          table.insert(ancestors, 1, cur)
+          ancestors[#ancestors + 1] = cur
           cur = cur.parent
         end
-        local depth = #ancestors + 1
+        local n_anc = #ancestors
+        local depth = n_anc + 1
 
         -- Build indent prefix matching nvim-tree (`inline_arrows = true`, no vertical edge at depth 1).
         local indent = {}
-        for i, anc in ipairs(ancestors) do
-          if i == 1 then
+        for i = n_anc, 1, -1 do
+          if i == n_anc then
             indent[#indent + 1] = "  "
           else
-            indent[#indent + 1] = anc.last and "  " or "│ "
+            indent[#indent + 1] = ancestors[i].last and "  " or "│ "
           end
         end
         if item.dir then
@@ -1521,9 +1584,9 @@ require("lazy").setup({
         end
         push(table.concat(indent), "SnacksPickerTree")
 
-        local basename = vim.fn.fnamemodify(item.file, ":t")
+        local basename = vim.fs.basename(item.file)
         if basename == "" then basename = item.file end
-        local norm_path = vim.fs.normalize(item.file)
+        local norm_path = is_win and vim.fs.normalize(item.file) or item.file
         local is_open = not item.dir and open_files[norm_path] == true
         local is_symlink = item.type == "link"
 
@@ -1533,8 +1596,8 @@ require("lazy").setup({
           if is_symlink then
             icon = ""
           else
-            local Tree = require("snacks.explorer.tree")
-            local node = Tree:node(item.file)
+            if not cached_snacks_tree then cached_snacks_tree = require("snacks.explorer.tree") end
+            local node = cached_snacks_tree:node(item.file)
             local is_empty = node and node.expanded and next(node.children) == nil
             if item.open then
               icon = is_empty and "" or ""
@@ -1544,10 +1607,13 @@ require("lazy").setup({
           end
           icon_hl = "SnacksPickerDirectory"
         else
-          local ok_dev, devicons = pcall(require, "nvim-web-devicons")
-          if ok_dev then
+          if cached_devicons == nil then
+            local ok_dev, devicons = pcall(require, "nvim-web-devicons")
+            cached_devicons = ok_dev and devicons or false
+          end
+          if cached_devicons then
             local ext = basename:match("%.([^.]+)$")
-            icon, icon_hl = devicons.get_icon(basename, ext, { default = true })
+            icon, icon_hl = cached_devicons.get_icon(basename, ext, { default = true })
           end
           icon = icon or ""
         end
@@ -1982,7 +2048,8 @@ require("lazy").setup({
                     ["q"] = "explorer_input_cancel",
                     ["<C-c>"] = { "explorer_input_cancel", mode = { "n", "i" } },
                     ["<M-u>"] = { "explorer_input_cancel", mode = { "n", "i" } },
-                    ["<M-j>"] = { "explorer_input_cancel", mode = { "n", "i" } },
+                    ["<M-j>"] = { "list_down", mode = { "n", "i" } },
+                    ["<M-k>"] = { "list_up", mode = { "n", "i" } },
                     ["?"] = false,
                     ["g?"] = "toggle_help_input",
                   },
@@ -2004,6 +2071,8 @@ require("lazy").setup({
                     ["<C-j>"] = false,
                     ["<C-k>"] = false,
                     ["<C-l>"] = { "explorer_focus_right", desc = "Focus pane right" },
+                    ["<M-j>"] = "list_down",
+                    ["<M-k>"] = "list_up",
                     ["<CR>"] = "confirm",
                     ["o"] = "confirm",
                     ["l"] = "confirm",
@@ -2524,25 +2593,46 @@ require("lazy").setup({
       end
 
       --- Find the nearest formatting config, from the file's directory up to its project root.
-      --- At the same level, an oxfmt config beats a Prettier config.
+      --- At the same level, an oxfmt config beats a Prettier config. Cached per directory so
+      --- conform's `args` and `cwd` callbacks don't repeat ~48 fs_stat calls on every save.
       ---@param filename string Absolute path of the file being formatted
       ---@return "oxfmt"|"prettier"|nil kind, string? path, string root
+      local format_config_cache = {} ---@type table<string, { at: number, kind: "oxfmt"|"prettier"|nil, path: string?, root: string }>
+      local FORMAT_CONFIG_TTL_MS = 5000
       local function find_format_config(filename)
-        local root = project_root_of(filename) or vim.fs.dirname(filename)
+        local file_dir = vim.fs.dirname(filename)
+        local now = vim.uv.now()
+        local cached = format_config_cache[file_dir]
+        if cached and (now - cached.at) < FORMAT_CONFIG_TTL_MS then
+          return cached.kind, cached.path, cached.root
+        end
+        local root = project_root_of(filename) or file_dir
+        local kind, found
         for dir in vim.fs.parents(filename) do
           for _, name in ipairs(OXFMT_CONFIGS) do
-            if vim.uv.fs_stat(dir .. "/" .. name) then return "oxfmt", dir .. "/" .. name, root end
+            if vim.uv.fs_stat(dir .. "/" .. name) then
+              kind, found = "oxfmt", dir .. "/" .. name
+              break
+            end
           end
+          if kind then break end
           for _, name in ipairs(PRETTIER_CONFIGS) do
             local path = dir .. "/" .. name
             if vim.uv.fs_stat(path) and (not name:match("^package%.") or has_prettier_key(path)) then
-              return "prettier", path, root
+              kind, found = "prettier", path
+              break
             end
           end
-          if dir == root then break end
+          if kind or dir == root then break end
         end
-        return nil, nil, root
+        format_config_cache[file_dir] = { at = now, kind = kind, path = found, root = root }
+        return kind, found, root
       end
+      vim.api.nvim_create_autocmd("BufWritePost", {
+        group = vim.api.nvim_create_augroup("ConformFormatConfigCache", { clear = true }),
+        pattern = vim.list_extend(vim.deepcopy(OXFMT_CONFIGS), PRETTIER_CONFIGS),
+        callback = function() format_config_cache = {} end,
+      })
 
       -- oxfmt takes Prettier settings only through `--migrate=prettier`, which writes .oxfmtrc.json
       -- into its cwd. Run it in a cache directory that links to the project's config (links keep a
@@ -2585,6 +2675,8 @@ require("lazy").setup({
       -- A project's .editorconfig still sets indentation, line width, and line endings on top of
       -- the global style. oxfmt reads only the .editorconfig nearest its cwd, so use the merged,
       -- glob-matched properties Neovim already applied to the buffer (`b:editorconfig`) instead.
+      local cached_global_oxfmt_mtime, cached_global_oxfmt_tbl = nil, nil
+      local global_oxfmt_merged_cache = {} ---@type table<string, string>
       local function global_oxfmt_config(bufnr)
         local editorconfig = vim.b[bufnr].editorconfig
         if type(editorconfig) ~= "table" then return OXFMT_GLOBAL end
@@ -2597,11 +2689,22 @@ require("lazy").setup({
         if vim.tbl_contains({ "lf", "crlf", "cr" }, editorconfig.end_of_line) then options.endOfLine = editorconfig.end_of_line end
         if vim.tbl_isempty(options) then return OXFMT_GLOBAL end
 
-        local decoded, global = pcall(function() return vim.json.decode(table.concat(vim.fn.readfile(OXFMT_GLOBAL), "\n")) end)
-        if not decoded or type(global) ~= "table" then return OXFMT_GLOBAL end
-        local merged = vim.json.encode(vim.tbl_extend("force", global, options))
-        local out = vim.fn.stdpath("cache") .. "/oxfmt-global-" .. vim.fn.sha256(merged):sub(1, 16) .. ".json"
+        local st = vim.uv.fs_stat(OXFMT_GLOBAL)
+        local mtime = st and (st.mtime.sec .. "." .. st.mtime.nsec) or ""
+        if mtime ~= cached_global_oxfmt_mtime then
+          local decoded, global = pcall(function() return vim.json.decode(table.concat(vim.fn.readfile(OXFMT_GLOBAL), "\n")) end)
+          cached_global_oxfmt_tbl = (decoded and type(global) == "table") and global or nil
+          cached_global_oxfmt_mtime = mtime
+          global_oxfmt_merged_cache = {}
+        end
+        if not cached_global_oxfmt_tbl then return OXFMT_GLOBAL end
+        local key = ("%s:%s:%s:%s"):format(tostring(options.useTabs), tostring(options.tabWidth), tostring(options.printWidth), tostring(options.endOfLine))
+        local out = global_oxfmt_merged_cache[key]
+        if out and vim.uv.fs_stat(out) then return out end
+        local merged = vim.json.encode(vim.tbl_extend("force", cached_global_oxfmt_tbl, options))
+        out = vim.fn.stdpath("cache") .. "/oxfmt-global-" .. vim.fn.sha256(merged):sub(1, 16) .. ".json"
         if not vim.uv.fs_stat(out) then vim.fn.writefile({ merged }, out) end
+        global_oxfmt_merged_cache[key] = out
         return out
       end
 
@@ -2648,11 +2751,24 @@ require("lazy").setup({
           json = { "oxfmt" },
           yaml = { "oxfmt" },
           markdown = { "oxfmt" },
-          python = function(bufnr) return { python_formatter(vim.api.nvim_buf_get_name(bufnr)) } end,
+          -- Prefer in-process LSP formatting when ruff/gopls is attached (zero fork+exec on save),
+          -- falling back to the CLI formatter otherwise; [tool.black] projects still run black.
+          python = function(bufnr)
+            local fmt = python_formatter(vim.api.nvim_buf_get_name(bufnr))
+            if fmt == "ruff_format" and #vim.lsp.get_clients({ bufnr = bufnr, name = "ruff", method = "textDocument/formatting" }) > 0 then
+              return {}
+            end
+            return { fmt }
+          end,
           c = { "clang-format" },
           cpp = { "clang-format" },
           rust = { "rustfmt" },
-          go = { "gofmt" },
+          go = function(bufnr)
+            if #vim.lsp.get_clients({ bufnr = bufnr, name = "gopls", method = "textDocument/formatting" }) > 0 then
+              return {}
+            end
+            return { "gofmt" }
+          end,
           java = { "google-java-format" },
           toml = { "taplo" },
         },
@@ -2870,8 +2986,24 @@ require("lazy").setup({
         use_nvim_cmp_as_default = true,
         nerd_font_variant = "mono",
       },
+      fuzzy = {
+        implementation = "rust",
+      },
       sources = {
         default = { "lsp", "path", "snippets", "buffer" },
+        providers = {
+          buffer = {
+            min_keyword_length = 2,
+            opts = {
+              get_bufnrs = function()
+                return vim.iter(vim.api.nvim_list_wins())
+                  :map(function(win) return vim.api.nvim_win_get_buf(win) end)
+                  :filter(function(buf) return vim.bo[buf].buftype ~= "nofile" and not vim.b[buf].large_file end)
+                  :totable()
+              end,
+            },
+          },
+        },
       },
       cmdline = {
         -- vim.ui.input prompts opened from the file explorer (create, rename, trash) get no
@@ -2884,6 +3016,7 @@ require("lazy").setup({
       },
       completion = {
         list = {
+          max_items = 80,
           selection = {
             preselect = false,
             auto_insert = false,
@@ -3207,13 +3340,17 @@ require("lazy").setup({
         },
         sections = {
           lualine_b = { { "b:gitsigns_head", icon = "" }, { "diff", source = gitsigns_diff }, "diagnostics" },
+          -- Native C statusline format strings match lualine's default progress/location output
+          -- without needing CursorMoved / CursorMovedI Lua refreshes on every keypress/motion.
+          lualine_y = { "%P" },
+          lualine_z = { "%3l:%-2c" },
         },
       })
 
       -- Redraw the statusline when something it shows can change: mode, buffer and window
-      -- switches, the cursor position (location and progress are computed in Lua), edits and
-      -- saves, filetype and format, diagnostics, and gitsigns' branch and hunk updates. Bursts in
-      -- one event-loop tick (e.g. BufEnter + WinEnter + CursorMoved) collapse into one redraw.
+      -- switches, edits and saves, filetype and format, diagnostics, and gitsigns' branch and hunk
+      -- updates. Cursor position/progress are updated natively in C via %3l:%-2c and %P. Bursts in
+      -- one event-loop tick (e.g. BufEnter + WinEnter) collapse into one redraw.
       local pending = false
       local function refresh_statusline()
         if pending then return end
@@ -3225,7 +3362,7 @@ require("lazy").setup({
       end
       local group = vim.api.nvim_create_augroup("LualineEventRefresh", { clear = true })
       vim.api.nvim_create_autocmd({
-        "ModeChanged", "BufEnter", "WinEnter", "WinClosed", "CursorMoved", "CursorMovedI",
+        "ModeChanged", "BufEnter", "WinEnter", "WinClosed",
         "BufWritePost", "FileType", "DiagnosticChanged", "DirChanged",
         "FocusGained", "VimResized", "SessionLoadPost", "FileChangedShellPost",
       }, { group = group, callback = refresh_statusline })
@@ -3237,7 +3374,7 @@ require("lazy").setup({
   },
   { "nvim-mini/mini.pairs", version = "*", event = "VeryLazy", config = function() require("mini.pairs").setup() end },
   { "folke/which-key.nvim", event = "VeryLazy", config = function() require("which-key").setup({ delay = 500, win = { border = "rounded" } }) end },
-  { "lewis6991/gitsigns.nvim", event = "VeryLazy", config = function() require("gitsigns").setup({ current_line_blame = false, max_file_length = 20000, current_line_blame_opts = { delay = 500, virt_text_pos = 'eol' } }) end,
+  { "lewis6991/gitsigns.nvim", event = "VeryLazy", config = function() require("gitsigns").setup({ current_line_blame = false, max_file_length = 20000, update_debounce = 200, current_line_blame_opts = { delay = 500, virt_text_pos = 'eol' } }) end,
     keys = { { "<leader>gb", "<cmd>Gitsigns toggle_current_line_blame<CR>", desc = "Toggle Line Blame" } },
   },
 
@@ -3294,6 +3431,10 @@ require("lazy").setup({
       smear_between_neighbor_lines = true,
       smear_between_buffers = true,
       scroll_buffer_space = true,
+      filetypes_disabled = {
+        "alpha", "snacks_picker_list", "snacks_picker_input", "snacks_layout_box",
+        "aerial", "trouble", "fzf", "terminals",
+      },
     },
   },
 
@@ -3355,6 +3496,11 @@ require("lazy").setup({
   {
     "Bekaboo/dropbar.nvim",
     event = "VeryLazy",
+    opts = {
+      bar = {
+        update_debounce = 80,
+      },
+    },
   },
 
   -- Floating cmdline, notifications, and messages
@@ -3364,6 +3510,9 @@ require("lazy").setup({
     dependencies = { "MunifTanjim/nui.nvim", "rcarriga/nvim-notify" },
     opts = {
       lsp = {
+        -- blink.cmp owns signature help; disabling noice's prevents duplicate
+        -- textDocument/signatureHelp RPCs and competing popups on `(` / `,`.
+        signature = { enabled = false },
         override = {
           ["vim.lsp.util.convert_input_to_markdown_lines"] = true,
         },
@@ -3397,6 +3546,15 @@ require("lazy").setup({
     opts = {
       render = "background",
       enable_named_colors = true,
+      exclude_buftypes = { "nofile", "prompt", "quickfix", "help" },
+      exclude_filetypes = {
+        "alpha", "aerial", "trouble", "notify", "lazy", "pdfpreview", "image_nvim",
+        "snacks_layout_box", "snacks_picker_list", "snacks_picker_input", "snacks_picker_preview",
+        "dap-repl", "dapui_scopes", "dapui_breakpoints", "dapui_stacks", "dapui_watches", "dapui_console",
+      },
+      exclude_buffer = function(bufnr)
+        return vim.b[bufnr].large_file == true
+      end,
     },
   },
 
@@ -3411,36 +3569,73 @@ require("lazy").setup({
       -- Cursor and diagnostic marks are on by default. Search matches and native marks are new in
       -- v2 and stay off, as in v1.
       providers = { gitsigns = true, search = false, marks = false },
+      scrollbar = { throttle_ms = 33 },
+      exclude = {
+        buftypes = { prompt = true, quickfix = true },
+        filetypes = {
+          alpha = true, aerial = true, trouble = true, notify = true, lazy = true,
+          pdfpreview = true, image_nvim = true,
+          snacks_layout_box = true, snacks_picker_preview = true,
+          ["dap-repl"] = true, dapui_scopes = true, dapui_breakpoints = true,
+          dapui_stacks = true, dapui_watches = true, dapui_console = true,
+        },
+        when = function(ctx)
+          return vim.b[ctx.bufnr].large_file == true
+        end,
+      },
     },
   },
 
   -- PDF preview: renders pages as images in the buffer via the Kitty graphics protocol.
   -- Keys: j/k scroll pages, h/l pan, +/- zoom, 0 fit width, {n}G jump to page, q close.
+  -- Lazy-loaded on first PDF open or Pdf* command so sessions without PDFs pay zero startup time
+  -- and zero global autocmd overhead.
   {
     "SUZ-tsinghua/pdfpreview.nvim",
     main = "pdfpreview",
-    lazy = false,
+    cmd = { "PdfOpen", "PdfZoom", "PdfPage", "PdfClose", "PdfCopy", "PdfTranslate", "PdfReload", "PdfStats" },
     build = vim.fn.has("mac") == 1 and "make native" or nil,
     opts = { auto_open = true },
+    init = function()
+      vim.api.nvim_create_autocmd("BufReadCmd", {
+        group = vim.api.nvim_create_augroup("PdfPreviewLazy", { clear = true }),
+        pattern = { "*.pdf", "*.PDF" },
+        once = true,
+        callback = function(ev)
+          require("lazy").load({ plugins = { "pdfpreview.nvim" } })
+          require("pdfpreview").open(ev.file, ev.buf)
+        end,
+      })
+    end,
   },
 
 }, {
   -- The update checker is started below, 10 s after launch, rather than by lazy.nvim itself.
   checker = { enabled = false, notify = false, frequency = 86400 },
-  change_detection = { notify = false },
+  change_detection = { enabled = false, notify = false },
+  performance = {
+    rtp = {
+      disabled_plugins = {
+        "gzip", "matchit", "matchparen", "netrwPlugin", "tarPlugin", "tohtml", "tutor", "zipPlugin",
+      },
+    },
+  },
   rocks = { enabled = false }
 })
 
--- Start lazy.nvim's update checker 10 s after launch. Started by lazy.nvim right after VeryLazy, it
--- ran `git log` in every plugin folder on each launch (61 git processes, about 45 ms of CPU) while
--- the dashboard was still animating, even though the network check itself runs only once a day.
--- This calls the same function lazy.nvim calls for `checker.enabled`, so the daily check, its
--- progress line and the pending-update log in :Lazy all work as before.
+-- Start lazy.nvim's daily update schedule 10 s after launch without running `Manage.log` (which
+-- otherwise forks 37 parallel `git log` processes on every session open >10 s just to preload
+-- commit logs). `fast_check()` inspects local refs in pure Lua and `schedule()` keeps the daily
+-- background check, its progress line, and `:Lazy`'s update status working as before.
 vim.api.nvim_create_autocmd("User", {
   pattern = "VeryLazy",
   once = true,
   callback = function()
-    vim.defer_fn(function() require("lazy.manage.checker").start() end, 10000)
+    vim.defer_fn(function()
+      local checker = require("lazy.manage.checker")
+      checker.fast_check()
+      checker.schedule()
+    end, 10000)
   end,
 })
 
@@ -3450,12 +3645,24 @@ vim.api.nvim_create_autocmd("User", {
 
 -- Completion capabilities are registered by blink.cmp itself (plugin/blink-cmp.lua) when it loads.
 
+-- Stop synchronous disk appends to ~/.local/state/nvim/lsp.log during normal editing (raise to
+-- ERROR or DEBUG temporarily when troubleshooting a server).
+vim.lsp.log.set_level(vim.log.levels.OFF)
+
+-- nvim-highlight-colors handles both regex and LSP document colors; turn off Neovim 0.13's
+-- built-in document_color provider so textDocument/documentColor isn't requested twice.
+if vim.lsp.document_color then
+  vim.lsp.document_color.enable(false)
+end
+
 -- TypeScript / JavaScript: TypeScript 7's native language server (`tsc --lsp`). pnpm's `tsc` is
 -- a Node script that execs the native binary, so `upall` links that binary as ~/.local/bin/tsgo
 -- and the server starts without Node (plain `tsc` is the fallback). TypeScript 7.0's server has
 -- no refactor code actions yet (extract, move to file, convert export, infer return type).
 vim.lsp.config("tsgo", {
   cmd = { vim.fn.executable("tsgo") == 1 and "tsgo" or "tsc", "--lsp", "--stdio" },
+  -- Bound the Go runtime's heap spikes and keep goroutines on fast P-cores on this hybrid CPU.
+  cmd_env = { GOMEMLIMIT = "2GiB", GOMAXPROCS = "8" },
   filetypes = {
     "javascript",
     "javascriptreact",
@@ -3465,9 +3672,25 @@ vim.lsp.config("tsgo", {
     "typescript.tsx",
   },
   root_markers = { "tsconfig.json", "package.json", "jsconfig.json", ".git" },
+  on_init = function(client)
+    -- oxfmt owns all JS/TS formatting; strip tsgo's formatting capabilities so fallback/on-type
+    -- formatting hooks never trigger.
+    local caps = client.server_capabilities
+    if caps then
+      caps.documentFormattingProvider = nil
+      caps.documentRangeFormattingProvider = nil
+      caps.documentOnTypeFormattingProvider = nil
+    end
+  end,
   settings = {
     typescript = {
+      format = { enabled = false },
+      disableAutomaticTypeAcquisition = true,
+      workspaceSymbols = { excludeLibrarySymbols = true },
       updateImportsOnFileMove = { enabled = "always" },
+      preferences = {
+        autoImportFileExcludePatterns = { "**/node_modules/.cache/**", "**/dist/**", "**/build/**", "**/.next/**" },
+      },
       suggest = {
         completeFunctionCalls = true,
       },
@@ -3481,7 +3704,13 @@ vim.lsp.config("tsgo", {
       },
     },
     javascript = {
+      format = { enabled = false },
+      disableAutomaticTypeAcquisition = true,
+      workspaceSymbols = { excludeLibrarySymbols = true },
       updateImportsOnFileMove = { enabled = "always" },
+      preferences = {
+        autoImportFileExcludePatterns = { "**/node_modules/.cache/**", "**/dist/**", "**/build/**", "**/.next/**" },
+      },
       suggest = {
         completeFunctionCalls = true,
       },
@@ -3497,9 +3726,11 @@ vim.lsp.config("tsgo", {
   },
 })
 
--- Oxlint (linting)
+-- Oxlint (linting): cap Rayon worker threads so single-file linting doesn't spawn 22 threads or
+-- contend with tsgo on P-cores.
 vim.lsp.config("oxlint", {
-  cmd = { "oxlint", "--lsp" },
+  cmd = { "oxlint", "--lsp", "--threads=4" },
+  cmd_env = { RAYON_NUM_THREADS = "4" },
   filetypes = {
     "javascript",
     "javascriptreact",
@@ -3538,6 +3769,8 @@ local python_tools = require("python_tools")
 
 vim.lsp.config("ty", {
   cmd = { "ty", "server" },
+  -- Keep Rayon/Salsa workers on fast P-cores instead of spawning 22 threads per instance.
+  cmd_env = { TY_MAX_PARALLELISM = "6", RAYON_NUM_THREADS = "6" },
   filetypes = { "python" },
   root_markers = { "ty.toml", "pyproject.toml", "setup.py", "setup.cfg", "requirements.txt", "Pipfile", ".venv", ".git" },
   settings = {
@@ -3553,9 +3786,10 @@ vim.lsp.config("ty", {
 })
 
 -- Diagnostics-only Python servers: `diagnostics_only` removes their completion, hover and
--- navigation, so those come once, from ty. Their code actions stay (Ruff's fixes, ignore comments).
+-- navigation, so those come once, from ty. Their code actions stay (Ruff's fixes, ignore comments),
+-- and Ruff keeps document formatting so conform.nvim formats Python in-process without fork+exec.
 vim.lsp.config("ruff", {
-  cmd = python_tools.cmd("ruff", { "server" }),
+  cmd = python_tools.cmd("ruff", { "server" }, { RAYON_NUM_THREADS = "4" }),
   filetypes = { "python" },
   root_dir = python_tools.root_dir("ruff"),
   on_init = python_tools.diagnostics_only,
@@ -3613,19 +3847,29 @@ local function is_rust_library(bufnr)
   return vim.iter(rust_library_dirs):any(function(dir) return vim.fs.relpath(dir, file) ~= nil end)
 end
 
+local rust_root_cache = {} ---@type table<string, string|false>
+vim.api.nvim_create_autocmd("BufWritePost", {
+  group = vim.api.nvim_create_augroup("rust_root_cache_clear", { clear = true }),
+  pattern = { "Cargo.toml", "rust-project.json" },
+  callback = function() rust_root_cache = {} end,
+})
+
 local function rust_root_dir(bufnr, on_dir)
   local file = vim.fs.normalize(vim.api.nvim_buf_get_name(bufnr))
   local fallback = vim.fs.root(bufnr, { "Cargo.toml", "rust-project.json", ".git" })
   -- Dependency and std sources reuse an existing workspace client via rust_reuse_client().
   if is_rust_library(bufnr) then return on_dir(fallback) end
   local dir = vim.fs.dirname(file)
+  local cached = rust_root_cache[dir]
+  if cached ~= nil then return on_dir(cached or fallback) end
   if not vim.uv.fs_stat(dir) then return on_dir(fallback) end
-  -- About 30 ms, run in the background. The callback runs in a fast event, so the start (which
-  -- needs the API) waits for the main loop and skips a buffer wiped in the meantime.
+  -- About 30 ms, run in the background once per directory. The callback runs in a fast event, so
+  -- the start (which needs the API) waits for the main loop and skips a buffer wiped in the meantime.
   local ok = pcall(vim.system, { "cargo", "locate-project", "--workspace", "--message-format", "plain" },
     { cwd = dir, text = true }, function(out)
       local manifest = out.code == 0 and vim.trim(out.stdout) or ""
       local root = manifest ~= "" and vim.fs.dirname(manifest) or fallback
+      rust_root_cache[dir] = root or false
       vim.schedule(function()
         if vim.api.nvim_buf_is_valid(bufnr) then on_dir(root) end
       end)
@@ -3688,8 +3932,29 @@ vim.lsp.config("rust_analyzer", {
   settings = {
     ["rust-analyzer"] = {
       checkOnSave = true,
-      check = { command = "check", workspace = true },
+      -- Keep check workers on P-cores instead of saturating all 22 threads on every save.
+      check = { command = "check", workspace = true, extraEnv = { CARGO_BUILD_JOBS = "8" } },
       cargo = { features = "all", targetDir = true },
+      -- Bound Salsa's syntax-tree cache and keep worker pools on fast P-cores.
+      lru = { capacity = 64 },
+      numThreads = 6,
+      cachePriming = { numThreads = 4 },
+      -- Neovim disables dynamic client file watching on Linux; use rust-analyzer's native watcher
+      -- directly and ignore non-Rust subtrees in polyglot repositories.
+      files = {
+        watcher = "server",
+        exclude = { ".git", "node_modules", ".venv", "dist", "build", ".direnv", ".cache" },
+      },
+      -- CodeLens is not enabled in this config.
+      lens = { enable = false },
+      -- Treesitter already highlights comments, strings, operators, and doc-comment injections;
+      -- keep type/method/variable/parameter semantic tokens intact.
+      semanticHighlighting = {
+        comments = { enable = false },
+        strings = { enable = false },
+        operator = { enable = false },
+        doc = { comment = { inject = { enable = false } } },
+      },
     },
   },
 })
@@ -3743,25 +4008,94 @@ end
 
 vim.lsp.config("gopls", {
   cmd = get_gopls_cmd(),
+  cmd_env = { GOMEMLIMIT = "1536MiB", GOMAXPROCS = "8" },
   filetypes = { "go", "gomod", "gowork", "gotmpl" },
   root_markers = { "go.mod", "go.work", ".git" },
-  -- Semantic tokens stay off (gopls' default): treesitter already highlights Go, so they only
-  -- added a token request and a second highlight pass on every edit. The unusedparams,
-  -- unusedvariable and unusedwrite analyses are on by default in gopls 0.24, so they aren't listed.
+  on_init = function(client)
+    -- Explicitly clear semanticTokensProvider: gopls v0.25 changed semanticTokens default to true,
+    -- whereas treesitter already highlights Go without a second LSP pass on every edit.
+    if client.server_capabilities then client.server_capabilities.semanticTokensProvider = nil end
+  end,
+  -- The unusedparams, unusedvariable and unusedwrite analyses are on by default in gopls 0.24+.
   settings = {
-    gopls = { completeUnimported = true, usePlaceholders = true },
+    gopls = {
+      completeUnimported = true,
+      usePlaceholders = true,
+      semanticTokens = false,
+      memoryLimit = 1610612736, -- 1.5 GiB soft GC ceiling
+      maxFileCacheBytes = 536870912, -- 512 MiB soft file cache cap
+      fileWatcher = "fsnotify", -- native Linux inotify without Neovim dynamic watch bridge
+      symbolScope = "workspace", -- search workspace packages instead of all deps + stdlib
+      directoryFilters = {
+        "-**/.git", "-**/node_modules", "-**/.venv",
+        "-**/target", "-**/dist", "-**/build", "-**/.cache",
+      },
+      codelenses = {
+        generate = false,
+        regenerate_cgo = false,
+        run_govulncheck = false,
+        tidy = false,
+        upgrade_dependency = false,
+        vendor = false,
+      },
+    },
   },
 })
 
--- Java (jdtls)
+-- Java (jdtls): per-project Eclipse workspace data dir (avoids full re-index when switching
+-- projects) and OpenJDK 25 memory/startup flags (JEP 519 compact object headers, G1 string
+-- deduplication + periodic heap uncommit, capped GC/JIT threads, optional Leyden AOT cache).
 vim.lsp.config("jdtls", {
-  cmd = { "jdtls" },
+  cmd = function(dispatchers, config)
+    local root = config.root_dir or vim.fn.getcwd()
+    local cache_base = vim.fn.stdpath("cache") .. "/jdtls"
+    local data_dir = cache_base .. "/workspaces/" .. vim.fn.sha256(root):sub(1, 16)
+    vim.fs.mkdir(data_dir, { parents = true })
+    local cmd = {
+      "jdtls",
+      "-data", data_dir,
+      "--jvm-arg=-XX:+UseCompactObjectHeaders",
+      "--jvm-arg=-XX:+UseG1GC",
+      "--jvm-arg=-XX:+UseStringDeduplication",
+      "--jvm-arg=-XX:G1PeriodicGCInterval=60000",
+      "--jvm-arg=-Xms256m",
+      "--jvm-arg=-Xmx2g",
+      "--jvm-arg=-XX:SoftMaxHeapSize=1g",
+      "--jvm-arg=-XX:MaxMetaspaceSize=512m",
+      "--jvm-arg=-XX:ActiveProcessorCount=6",
+    }
+    local aot_cache = cache_base .. "/jdtls.aot"
+    if vim.uv.fs_stat(aot_cache) then
+      cmd[#cmd + 1] = "--jvm-arg=-XX:AOTCache=" .. aot_cache
+    end
+    return vim.lsp.rpc.start(cmd, dispatchers, { cwd = root })
+  end,
   filetypes = { "java" },
   root_markers = { "pom.xml", "build.gradle", "build.gradle.kts", ".git", "settings.gradle", "settings.gradle.kts" },
   settings = {
     java = {
+      maxConcurrentBuilds = 4,
+      telemetry = { enabled = false },
+      configuration = { updateBuildConfiguration = "interactive" },
       signatureHelp = { enabled = true },
       contentProvider = { preferred = "fernflower" },
+      referencesCodeLens = { enabled = false },
+      implementationsCodeLens = { enabled = false },
+      inlayHints = { parameterNames = { enabled = "none" } },
+      eclipse = { downloadSources = false },
+      maven = { downloadSources = false },
+      import = {
+        exclusions = {
+          "**/node_modules/**",
+          "**/.metadata/**",
+          "**/archetype-resources/**",
+          "**/META-INF/maven/**",
+          "**/target/**",
+          "**/build/**",
+          "**/.gradle/**",
+          "**/.git/**",
+        },
+      },
       completion = {
         favoriteStaticMembers = {
           "org.junit.Assert.*",
@@ -3812,11 +4146,26 @@ for _, lhs in ipairs({ "grr", "gra", "grn", "gri", "grt", "grx" }) do
   end
 end
 
+-- Reclaim RAM from idle LSP clients in polyglot repositories: if a client has zero attached
+-- buffers for 5 minutes (e.g. a Python file was closed while continuing in Rust), stop it cleanly.
+local LSP_IDLE_TIMEOUT_MS = 5 * 60 * 1000
+local lsp_idle_timers = {} ---@type table<integer, uv.uv_timer_t>
+local function cancel_lsp_idle_timer(client_id)
+  local t = lsp_idle_timers[client_id]
+  if t then
+    lsp_idle_timers[client_id] = nil
+    pcall(t.stop, t)
+    if not t:is_closing() then pcall(t.close, t) end
+  end
+end
+
+local lsp_attach_group = vim.api.nvim_create_augroup("LspAttachConfig", { clear = true })
 vim.api.nvim_create_autocmd("LspAttach", {
-  group = vim.api.nvim_create_augroup("LspAttachConfig", { clear = true }),
+  group = lsp_attach_group,
   callback = function(args)
     local client = vim.lsp.get_client_by_id(args.data.client_id)
     if not client then return end
+    cancel_lsp_idle_timer(client.id)
     local bufnr = args.buf
     -- Keep LSP clients off large buffers (see BinaryGuard).
     if vim.b[bufnr].large_file then
@@ -3839,6 +4188,31 @@ vim.api.nvim_create_autocmd("LspAttach", {
     vim.keymap.set("n", { "gh", "<leader>k" }, vim.lsp.buf.hover, { buf = bufnr, silent = true, desc = "LSP Hover Documentation" })
     vim.keymap.set("n", "<leader>ca", vim.lsp.buf.code_action, { buf = bufnr, silent = true, desc = "Code Action" })
     vim.keymap.set("n", "<leader>rn", vim.lsp.buf.rename, { buf = bufnr, silent = true, desc = "Rename Symbol" })
+  end,
+})
+
+vim.api.nvim_create_autocmd("LspDetach", {
+  group = lsp_attach_group,
+  callback = function(args)
+    local client_id = args.data.client_id
+    vim.schedule(function()
+      local client = vim.lsp.get_client_by_id(client_id)
+      if not client or client:is_stopped() then
+        cancel_lsp_idle_timer(client_id)
+        return
+      end
+      if next(client.attached_buffers) ~= nil then return end
+      cancel_lsp_idle_timer(client_id)
+      local timer = assert(vim.uv.new_timer())
+      lsp_idle_timers[client_id] = timer
+      timer:start(LSP_IDLE_TIMEOUT_MS, 0, vim.schedule_wrap(function()
+        cancel_lsp_idle_timer(client_id)
+        local c = vim.lsp.get_client_by_id(client_id)
+        if c and not c:is_stopped() and next(c.attached_buffers) == nil then
+          c:stop()
+        end
+      end))
+    end)
   end,
 })
 
@@ -3972,12 +4346,13 @@ end
 local CHECK_DELAY_MS = 300
 local CHECK_TIMEOUT_MS = 6000
 -- rust-analyzer publishes only after cargo check, which it already reports itself. ty and the other
--- Python type checkers re-check on every edit, so their indicator would flash constantly.
-local CHECK_SKIP = { rust_analyzer = true, ty = true, pyright = true, basedpyright = true, pyrefly = true, zuban = true }
+-- Python type checkers (plus oxlint) re-check on every edit, so their indicator would flash constantly.
+local CHECK_SKIP = { rust_analyzer = true, oxlint = true, ty = true, pyright = true, basedpyright = true, pyrefly = true, zuban = true }
 local lsp_checks = {} ---@type table<string, table>
 local lsp_published = {} ---@type table<string, boolean> push server has published for this buffer
 local lsp_answers = {} ---@type table<integer, boolean> push server has answered an edit with a publish
 local lsp_unanswered = {} ---@type table<integer, boolean> push server never answers edits: stop tracking it
+local lsp_supports_pull = {} ---@type table<integer, boolean> cached textDocument/diagnostic support per client
 
 local function check_key(client_id, buf)
   return client_id .. ":" .. buf
@@ -4060,14 +4435,19 @@ vim.api.nvim_create_autocmd("LspNotify", {
   group = progress_group,
   callback = function(ev)
     if ev.data.method ~= "textDocument/didChange" then return end
-    local client = vim.lsp.get_client_by_id(ev.data.client_id)
-    if not client or CHECK_SKIP[client.name] or lsp_unanswered[client.id] then return end
-    -- Pull servers are tracked above.
-    if client:supports_method("textDocument/diagnostic") then return end
+    local cid = ev.data.client_id
+    if lsp_unanswered[cid] or lsp_supports_pull[cid] then return end
+    local client = vim.lsp.get_client_by_id(cid)
+    if not client or CHECK_SKIP[client.name] then return end
+    -- Pull servers are tracked above; cache capability check per client to avoid per-keystroke lookups.
+    if lsp_supports_pull[cid] == nil then
+      lsp_supports_pull[cid] = client:supports_method("textDocument/diagnostic")
+      if lsp_supports_pull[cid] then return end
+    end
     local uri = vim.tbl_get(ev.data, "params", "textDocument", "uri")
     if not uri then return end
     local buf = vim.uri.to_buf(uri)
-    if lsp_published[check_key(client.id, buf)] then begin_check(client.id, buf) end
+    if lsp_published[check_key(cid, buf)] then begin_check(cid, buf) end
   end,
 })
 
@@ -4094,6 +4474,7 @@ vim.api.nvim_create_autocmd("LspDetach", {
   callback = function(ev)
     local key = check_key(ev.data.client_id, ev.buf)
     lsp_published[key] = nil
+    lsp_supports_pull[ev.data.client_id] = nil
     end_check(key, false)
   end,
 })
@@ -4160,7 +4541,6 @@ vim.opt.keymodel = "startsel,stopsel"
 vim.opt.selectmode = "key,mouse"
 vim.opt.ignorecase = true
 vim.opt.smartcase = true
-vim.opt.updatetime = 300 -- Faster CursorHold, for diagnostic popups.
 vim.opt.undofile = true -- Persist undo history across sessions.
 vim.opt.undolevels = 10000
 vim.opt.scrolloff = 8
@@ -4285,12 +4665,16 @@ vim.api.nvim_create_autocmd({ "VimResized" }, {
 })
 
 -- Layout guard: when the last normal buffer closes, keep the sidebars from taking over the layout
--- or being corrupted.
+-- or being corrupted. Unlisted scratch/float buffers are skipped and bursts coalesce into one pass.
 local layout_guard_group = vim.api.nvim_create_augroup("SafeBufferLayoutGuard", { clear = true })
+local layout_guard_pending = false
 vim.api.nvim_create_autocmd({ "BufDelete", "BufWipeout" }, {
   group = layout_guard_group,
-  callback = function()
+  callback = function(ev)
+    if not vim.bo[ev.buf].buflisted or layout_guard_pending then return end
+    layout_guard_pending = true
     vim.schedule(function()
+      layout_guard_pending = false
       local has_normal_win = false
       local aerial_win = nil
       local tree_win = nil
@@ -5695,17 +6079,29 @@ vim.api.nvim_create_autocmd({ "BufWinEnter", "BufWritePost", "InsertLeave" }, {
 -- Image formats that lua/vim_img.lua renders. Their headers contain NUL bytes, so the binary sniff
 -- below must skip them before the viewer displays them.
 local ext_image = ext_set({ "png", "jpg", "jpeg", "gif", "webp", "avif", "bmp", "tiff", "ico", "svg" })
+-- Known plain-text source/config extensions skip the synchronous 8 KB NUL-byte read on open
+-- while still passing through the LARGE_FILE_BYTES size check below.
+local ext_known_text = ext_set({
+  "rs", "go", "mod", "sum", "work", "py", "pyi", "java", "kt", "kts", "gradle",
+  "js", "jsx", "mjs", "cjs", "ts", "tsx", "mts", "cts", "json", "jsonc", "json5",
+  "html", "htm", "css", "scss", "sass", "less", "xml", "yaml", "yml", "toml", "ini", "cfg", "conf",
+  "lua", "vim", "sh", "bash", "zsh", "fish", "c", "h", "cc", "cpp", "cxx", "hpp", "hh", "cu", "cuh",
+  "md", "markdown", "txt", "csv", "tsv", "sql", "tex", "bib", "sty", "cls",
+  "lock", "env", "gitignore", "gitattributes", "editorconfig", "dockerignore", "dockerfile",
+  "makefile", "cmake", "proto", "graphql", "gql", "vue", "svelte", "astro",
+})
 vim.api.nvim_create_autocmd("BufReadPre", {
   group = binary_group,
   callback = function(args)
     local path = vim.fn.fnamemodify(args.match, ":p")
     -- pdfpreview.nvim handles PDFs with its own BufReadCmd.
-    if path:match("%.pdf$") then return end
+    if path:match("%.pdf$") or path:match("%.PDF$") then return end
     -- lua/vim_img.lua renders image formats itself.
-    if ext_image[(path:match("%.([^./]+)$") or ""):lower()] then return end
+    local ext = (path:match("%.([^./]+)$") or ""):lower()
+    if ext_image[ext] then return end
     local stat = vim.uv.fs_stat(path)
     if not stat or stat.type ~= "file" then return end
-    if is_binary_content(path) then
+    if not ext_known_text[ext] and is_binary_content(path) then
       return reject_binary(args.buf, path, "Binary file not opened")
     end
     if stat.size > LARGE_FILE_BYTES then
@@ -6009,7 +6405,9 @@ local function page_move(key, divisor)
     local amount = vim.v.count
     if amount == 0 then
       local page = vim.fn.getwininfo(win)[1].height
-      if vim.api.nvim_win_text_height(win, {}).all <= page then
+      -- Stop measuring as soon as the buffer exceeds one window height; measuring the full file
+      -- forces Neovim to evaluate syntax/conceals (e.g. render-markdown.nvim) across every line.
+      if vim.api.nvim_win_text_height(win, { max_height = page + 1 }).all <= page then
         page = vim.api.nvim_buf_line_count(0)
       end
       amount = math.max(1, math.floor(page / divisor))

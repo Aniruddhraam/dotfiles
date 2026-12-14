@@ -65,6 +65,12 @@ local KINDS = {
 M.ROOT_MARKERS = { "pyproject.toml", "setup.py", "setup.cfg", "requirements.txt", "Pipfile", ".venv", ".git" }
 
 local header_cache = {} ---@type table<string, {key: string, headers: table<string, true>}>
+local plan_cache = {} ---@type table<string, {at: number, plan: PythonToolPlan}>
+local PLAN_TTL_MS = 2000
+
+local function clear_plan_cache()
+  plan_cache = {}
+end
 
 --- Section headers in a TOML or INI file ("tool.black", "mypy", "pylint.messages control"), or
 --- nil when the file is missing. Cached until the file changes.
@@ -182,7 +188,13 @@ local warned = {} ---@type table<string, true>
 ---@param file string Absolute path
 ---@return PythonToolPlan
 function M.plan(file)
-  local plan = { venv = find_venv(vim.fs.dirname(file)), checker = {}, linter = {}, dir = {}, exe = {}, missing = {} }
+  local file_dir = vim.fs.dirname(file)
+  local now = vim.uv.now()
+  local cached = plan_cache[file_dir]
+  if cached and (now - cached.at) < PLAN_TTL_MS then
+    return cached.plan
+  end
+  local plan = { venv = find_venv(file_dir), checker = {}, linter = {}, dir = {}, exe = {}, missing = {} }
   for kind, spec in pairs(KINDS) do
     local names, dir = find_configured(file, kind)
     local picked = plan[kind]
@@ -223,6 +235,7 @@ function M.plan(file)
       end)
     end
   end
+  plan_cache[file_dir] = { at = now, plan = plan }
   return plan
 end
 
@@ -261,11 +274,16 @@ end
 --- the server resolves imports against the project's packages.
 ---@param name string
 ---@param args string[]
-function M.cmd(name, args)
+---@param extra_env? table<string, string>
+function M.cmd(name, args, extra_env)
   return function(dispatchers, config)
     local venv = find_venv(config.root_dir)
     local exe = executable(name, venv) or TOOLS[name].exe
-    return vim.lsp.rpc.start(vim.list_extend({ exe }, args), dispatchers, { cwd = config.root_dir, env = venv_env(venv) })
+    local env = venv_env(venv)
+    if extra_env then
+      env = vim.tbl_extend("force", env or {}, extra_env)
+    end
+    return vim.lsp.rpc.start(vim.list_extend({ exe }, args), dispatchers, { cwd = config.root_dir, env = env })
   end
 end
 
@@ -282,11 +300,17 @@ local DIAGNOSTIC_CAPABILITIES = {
 }
 
 --- on_init for servers that add diagnostics next to ty: drop their completion, hover, navigation
---- and other language features, so each of those comes once, from ty.
+--- and other language features, so each of those comes once, from ty. Ruff keeps its formatting
+--- capability so conform.nvim can format Python in-process without spawning a subprocess.
 ---@param client vim.lsp.Client
 function M.diagnostics_only(client)
+  local keep_formatting = client.name == "ruff"
   for key in pairs(client.server_capabilities or {}) do
-    if not DIAGNOSTIC_CAPABILITIES[key] then client.server_capabilities[key] = nil end
+    if not DIAGNOSTIC_CAPABILITIES[key]
+      and not (keep_formatting and (key == "documentFormattingProvider" or key == "documentRangeFormattingProvider"))
+    then
+      client.server_capabilities[key] = nil
+    end
   end
 end
 
@@ -600,6 +624,15 @@ function M.setup()
     group = group,
     pattern = "python",
     callback = function(ev) M.lint(ev.buf) end,
+  })
+  vim.api.nvim_create_autocmd("BufWritePost", {
+    group = group,
+    pattern = {
+      "pyproject.toml", "ty.toml", "ruff.toml", ".ruff.toml", "pyrefly.toml",
+      "mypy.ini", ".mypy.ini", "setup.cfg", "tox.ini", ".flake8",
+      "pyrightconfig.json", "pylintrc", ".pylintrc", "pylintrc.toml", ".pylintrc.toml",
+    },
+    callback = clear_plan_cache,
   })
   vim.api.nvim_create_autocmd("BufWritePost", {
     group = group,
