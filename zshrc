@@ -39,6 +39,7 @@ export LD_LIBRARY_PATH="/usr/lib64/openmpi/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PA
 (( $+commands[ninja] )) && export CMAKE_GENERATOR=Ninja
 (( $+commands[ccache] )) &&
   export CMAKE_C_COMPILER_LAUNCHER=ccache CMAKE_CXX_COMPILER_LAUNCHER=ccache CMAKE_CUDA_COMPILER_LAUNCHER=ccache
+(( $+commands[sccache] )) && export SCCACHE_CACHE_SIZE="20G"
 [[ -x /usr/libexec/mold/ld ]] && export COMPILER_PATH=/usr/libexec/mold
 
 # Plugins are managed by antidote (https://antidote.sh) and listed, in load order, in
@@ -118,8 +119,11 @@ _hist_filter() {
 }
 autoload -Uz add-zsh-hook && add-zsh-hook zshaddhistory _hist_filter
 
-# Autosuggestions async non-blocking search
+# Autosuggestions: async non-blocking search, skip long paste buffers, and bind widgets once at
+# the end of zshrc instead of re-wrapping every ZLE widget before every prompt.
 export ZSH_AUTOSUGGEST_USE_ASYNC=1
+export ZSH_AUTOSUGGEST_MANUAL_REBIND=1
+export ZSH_AUTOSUGGEST_BUFFER_MAX_SIZE=20
 
 # Keep the completion dump in the cache dir instead of $HOME
 ZSH_COMPDUMP="${XDG_CACHE_HOME:-$HOME/.cache}/zsh/zcompdump-${HOST}-${ZSH_VERSION}"
@@ -1458,11 +1462,11 @@ export _ZO_DOCTOR=0
 _cache_eval zoxide zoxide init zsh --cmd cd
 
 
-# Added by Antigravity CLI installer
-export PATH="$HOME/.local/bin:$PATH"
-
 # opencode
 export PATH=/home/aniruddh/.opencode/bin:$PATH
 
 # Vite+ bin (https://viteplus.dev)
 . "/home/aniruddh/.config/vite-plus/env"
+
+# Bind zsh-autosuggestions widgets once after fzf, zoxide, and custom ZLE widgets are registered.
+(( $+functions[_zsh_autosuggest_bind_widgets] )) && _zsh_autosuggest_bind_widgets
