@@ -855,24 +855,17 @@ end
 -- =========================================================================
 
 --- Refresh local Markdown images (`![alt](path)`) in `buf`, skipping fenced code blocks and remote
---- URLs. Does nothing when the buffer contains no local image links.
+--- URLs. Reuses existing decoded/uploaded placements when an image's path and file mtime/size are
+--- unchanged, only moving its anchor when lines shifted above it.
 ---@param buf integer
 function M.refresh_markdown(buf)
   if not vim.api.nvim_buf_is_valid(buf) or vim.bo[buf].filetype ~= "markdown" then return end
-  -- Clear previous markdown images for this buffer before re-scanning.
-  if md_buf_ids[buf] then
-    for _, id in ipairs(md_buf_ids[buf]) do
-      M.clear(id)
-      entries[id] = nil
-    end
-    md_buf_ids[buf] = nil
-  end
 
   local buf_name = vim.api.nvim_buf_get_name(buf)
   local base_dir = buf_name ~= "" and vim.fs.dirname(buf_name) or vim.fn.getcwd()
   local lines = vim.api.nvim_buf_get_lines(buf, 0, -1, false)
   local in_fence = false
-  local created = {}
+  local desired = {} ---@type { row: integer, path: string, stamp: string }[]
 
   for i, line in ipairs(lines) do
     if line:match("^%s*```") or line:match("^%s*~~~") then
@@ -883,25 +876,90 @@ function M.refresh_markdown(buf)
           local resolved = vim.startswith(target, "/") and target or vim.fs.joinpath(base_dir, target)
           resolved = vim.fs.normalize(resolved)
           local ext = (resolved:match("%.([^./]+)$") or ""):lower()
-          if IMAGE_EXTS[ext] and vim.uv.fs_stat(resolved) then
-            local id = ("md:%d:%d:%s"):format(buf, i - 1, resolved)
-            M.from_file(resolved, {
-              id = id,
-              owner = "markdown",
-              buffer = buf,
-              with_virtual_padding = true,
-              x = 0,
-              y = i - 1,
-            })
-            M.render(id)
-            table.insert(created, id)
+          local stat = IMAGE_EXTS[ext] and vim.uv.fs_stat(resolved) or nil
+          if stat then
+            local stamp = ("%d.%d:%d"):format(stat.mtime.sec, stat.mtime.nsec, stat.size)
+            desired[#desired + 1] = { row = i - 1, path = resolved, stamp = stamp }
           end
         end
       end
     end
   end
 
-  if #created > 0 then md_buf_ids[buf] = created end
+  -- Fast path: nothing in the buffer and nothing tracked.
+  local prev_ids = md_buf_ids[buf]
+  if #desired == 0 then
+    if prev_ids then
+      for _, id in ipairs(prev_ids) do
+        M.clear(id)
+        entries[id] = nil
+      end
+      md_buf_ids[buf] = nil
+    end
+    return
+  end
+
+  -- Index previously loaded entries by path + file stamp so unchanged images are never re-read
+  -- from disk or re-converted when edits happen elsewhere in the document.
+  local reusable = {} ---@type table<string, VimImgEntry[]>
+  if prev_ids then
+    for _, id in ipairs(prev_ids) do
+      local entry = entries[id]
+      if entry and entry._md_stamp then
+        local key = entry.path .. "\0" .. entry._md_stamp
+        reusable[key] = reusable[key] or {}
+        table.insert(reusable[key], entry)
+      elseif entry then
+        M.clear(id)
+        entries[id] = nil
+      end
+    end
+  end
+
+  local next_ids = {}
+  local kept = {} ---@type table<string, true>
+  for idx, item in ipairs(desired) do
+    local key = item.path .. "\0" .. item.stamp
+    local bucket = reusable[key]
+    local entry = bucket and table.remove(bucket, 1) or nil
+    if entry then
+      kept[entry.id] = true
+      if entry.y ~= item.row then
+        clear_extmark(entry)
+        entry.y = item.row
+      end
+      entry.active = true
+      sync_entry(entry)
+      next_ids[#next_ids + 1] = entry.id
+    else
+      local id = ("md:%d:%d:%d:%s"):format(buf, item.row, idx, item.path)
+      while entries[id] do id = id .. "_" end
+      M.from_file(item.path, {
+        id = id,
+        owner = "markdown",
+        buffer = buf,
+        with_virtual_padding = true,
+        x = 0,
+        y = item.row,
+      })
+      entries[id]._md_stamp = item.stamp
+      M.render(id)
+      kept[id] = true
+      next_ids[#next_ids + 1] = id
+    end
+  end
+
+  -- Drop any previous entries that are no longer referenced or whose file changed on disk.
+  if prev_ids then
+    for _, id in ipairs(prev_ids) do
+      if not kept[id] then
+        M.clear(id)
+        entries[id] = nil
+      end
+    end
+  end
+
+  md_buf_ids[buf] = #next_ids > 0 and next_ids or nil
 end
 
 return M

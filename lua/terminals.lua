@@ -321,10 +321,11 @@ end
 function Terminal:_spawn()
   self:_add()
   local buf = self.bufnr
-  -- The shell is started as a string, which runs through 'shell' ($SHELL -c $SHELL), as toggleterm
-  -- did. Started directly, Neovim's own TermClose handler would delete the buffer on a clean exit
-  -- before this module could close the window its own way.
-  local cmd = self.cmd or vim.o.shell
+  -- The shell is started as a string, which runs through 'shell' ($SHELL -c ...), as toggleterm
+  -- did. Started directly as a list, Neovim's own TermClose handler would delete the buffer on a
+  -- clean exit before this module could close the window its own way. Prefixing with `exec` on
+  -- POSIX replaces the outer `-c` wrapper immediately so only one shell process stays in memory.
+  local cmd = self.cmd or (fn.has("win32") == 1 and vim.o.shell or ("exec " .. fn.shellescape(vim.o.shell)))
   local dir = resolve_dir(self.dir)
   api.nvim_buf_call(buf, function()
     self.job_id = fn.jobstart(cmd, {
