@@ -73,7 +73,7 @@ Servers are enabled in section 3 and must be installed and on `PATH`. The config
 | LaTeX | `texlab` | |
 | TOML | `taplo` | `taplo` |
 
-Format-on-save is on (via conform.nvim) and falls back to the LSP formatter. Formatter errors show up as diagnostics and quickfix entries. Use `:ConformErrors` or `<leader>ce` to review them.
+Format-on-save is on (via conform.nvim) and, in Git repositories, formats only the lines changed since the last commit, like `git clang-format`, for every formatter. The formatter runs once over the whole buffer with the project's config, and only its edits that touch a changed line are applied, so code that doesn't match the project's formatter (the Linux kernel's, for one) is left alone. Files outside Git and files not yet committed format whole. `:Format`, `<leader>cf` and `gq` always format the whole file or selection. Python and Go use their command-line formatter on save (the attached server formats with `:Format`); filetypes with only a language server format their changed lines where the server supports range formatting. Formatter errors show up as diagnostics and quickfix entries. Use `:ConformErrors` or `<leader>ce` to review them.
 
 Every formatter that reads a config file uses the nearest one of its own between the file and its project root (the open project, else the Git root; outside a project, only the file's folder). A subfolder's config therefore overrides the root's. The project's config is passed exactly as written, with nothing overriding it. Files without one use your defaults in `formatters/`:
 
