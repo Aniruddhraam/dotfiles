@@ -2592,6 +2592,22 @@ require("lazy").setup({
           or vim.fs.root(filename, ".git")
       end
 
+      --- Find the nearest .clang-format or _clang-format, from the file's directory up to its
+      --- project root, so a subdirectory's config overrides the root's. Nothing above the root
+      --- counts: outside a project only the file's own directory is checked.
+      ---@param filename string Absolute path of the file being formatted
+      ---@return string? path
+      local function find_clang_format_config(filename)
+        local root = project_root_of(filename) or vim.fs.dirname(filename)
+        for dir in vim.fs.parents(filename) do
+          for _, name in ipairs({ ".clang-format", "_clang-format" }) do
+            local path = dir .. "/" .. name
+            if vim.uv.fs_stat(path) then return path end
+          end
+          if dir == root then break end
+        end
+      end
+
       --- Find the nearest formatting config, from the file's directory up to its project root.
       --- At the same level, an oxfmt config beats a Prettier config. Cached per directory so
       --- conform's `args` and `cwd` callbacks don't repeat ~48 fs_stat calls on every save.
@@ -2806,7 +2822,16 @@ require("lazy").setup({
             end,
             stdin = true,
           },
-          ["clang-format"] = { prepend_args = { "-style={UseTab: Always, TabWidth: 4, IndentWidth: 4}" } },
+          -- With a config between the file and the project root, `-style=file` makes clang-format
+          -- use the nearest one (it searches from -assume-filename's directory, the same order as
+          -- find_clang_format_config, and honours `BasedOnStyle: InheritParentConfig`). Without
+          -- one, format with tabs, width 4.
+          ["clang-format"] = {
+            prepend_args = function(_, ctx)
+              if find_clang_format_config(ctx.filename) then return { "-style=file" } end
+              return { "-style={UseTab: Always, TabWidth: 4, IndentWidth: 4}" }
+            end,
+          },
           rustfmt = { prepend_args = { "--config", "hard_tabs=true,tab_spaces=4" } },
         },
       })
