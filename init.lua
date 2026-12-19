@@ -2652,6 +2652,224 @@ require("lazy").setup({
         return { "oxfmt" }
       end
 
+      -- Format on save touches only the lines changed since the last commit, as `git clang-format`
+      -- does, for every formatter. Projects whose existing code doesn't match their own formatter
+      -- (the Linux kernel and its .clang-format, for one) then get no unrelated churn. The
+      -- formatter still runs once over the whole buffer, with the project's config, so it sees full
+      -- context, and only its edits that overlap a changed line are applied; an edit spanning a
+      -- changed line (a rewrapped call) applies whole. `:Format`, `<leader>cf` and `gq` format
+      -- the whole file or selection as before. Files outside Git, and new files not yet in HEAD,
+      -- format whole on save, since every line is new.
+      --
+      -- The committed text comes from `git show HEAD:<file>`, fetched in the background when a
+      -- file opens and cached per file. The cache is dropped when HEAD may have moved (back from
+      -- another app, leaving a terminal, a :! command, :cd), so a save after a commit diffs against
+      -- the new HEAD.
+      local git_base_cache = {} ---@type table<string, {lines: string[]|false}>
+      local git_root_cache = {} ---@type table<string, string|false>
+
+      ---@param file string
+      ---@return boolean
+      local function in_git(file)
+        if file == "" or file:match("^%a[%w+.-]*://") then return false end
+        local dir = vim.fs.dirname(file)
+        local root = git_root_cache[dir]
+        if root == nil then
+          root = vim.fs.root(file, ".git") or false
+          git_root_cache[dir] = root
+        end
+        return root ~= false
+      end
+
+      local function git_show_cmd(file) return { "git", "--no-optional-locks", "show", "HEAD:./" .. vim.fs.basename(file) } end
+
+      ---@param file string
+      ---@param res vim.SystemCompleted
+      local function store_git_base(file, res)
+        local lines = false
+        if res.code == 0 then
+          lines = vim.split(res.stdout or "", "\n", { plain = true })
+          if lines[#lines] == "" then table.remove(lines) end
+        end
+        git_base_cache[file] = { lines = lines }
+      end
+
+      --- The file's lines at HEAD, or nil when it isn't in Git or not committed yet.
+      ---@param file string
+      ---@return string[]?
+      local function git_base(file)
+        if not in_git(file) then return nil end
+        local cached = git_base_cache[file]
+        if not cached then
+          local ok, res = pcall(function() return vim.system(git_show_cmd(file), { cwd = vim.fs.dirname(file), text = true }):wait(3000) end)
+          if not ok or not res then return nil end
+          store_git_base(file, res)
+          cached = git_base_cache[file]
+        end
+        return cached.lines or nil
+      end
+
+      ---@param file string
+      local function prefetch_git_base(file)
+        if git_base_cache[file] or not in_git(file) or vim.fn.isdirectory(vim.fs.dirname(file)) == 0 then return end
+        pcall(vim.system, git_show_cmd(file), { cwd = vim.fs.dirname(file), text = true }, vim.schedule_wrap(function(res)
+          if not git_base_cache[file] then store_git_base(file, res) end
+        end))
+      end
+
+      local git_base_group = vim.api.nvim_create_augroup("ConformGitBase", { clear = true })
+      vim.api.nvim_create_autocmd({ "BufReadPost", "BufNewFile" }, {
+        group = git_base_group,
+        callback = function(args)
+          if vim.bo[args.buf].buftype == "" then prefetch_git_base(vim.api.nvim_buf_get_name(args.buf)) end
+        end,
+      })
+      vim.api.nvim_create_autocmd({ "FocusGained", "TermLeave", "TermClose", "ShellCmdPost", "DirChanged" }, {
+        group = git_base_group,
+        callback = function(args)
+          git_base_cache = {}
+          if args.event == "DirChanged" then git_root_cache = {} end
+          vim.schedule(function()
+            if vim.bo.buftype == "" then prefetch_git_base(vim.api.nvim_buf_get_name(0)) end
+          end)
+        end,
+      })
+      -- Every loaded buffer, for when this runs after files were opened (conform loads on VeryLazy).
+      for _, buf in ipairs(vim.api.nvim_list_bufs()) do
+        if vim.api.nvim_buf_is_loaded(buf) and vim.bo[buf].buftype == "" then prefetch_git_base(vim.api.nvim_buf_get_name(buf)) end
+      end
+
+      local diff = vim.text and vim.text.diff or vim.diff
+
+      --- Line ranges of `new` that differ from `old` (pure deletions leave none).
+      ---@param old string[]
+      ---@param new string[]
+      ---@return integer[][]
+      local function changed_ranges(old, new)
+        local ranges = {}
+        local hunks = diff(table.concat(old, "\n") .. "\n", table.concat(new, "\n") .. "\n", { result_type = "indices" }) --[[@as integer[][] ]]
+        for _, h in ipairs(hunks) do
+          if h[4] > 0 then table.insert(ranges, { h[3], h[3] + h[4] - 1 }) end
+        end
+        return ranges
+      end
+
+      --- A line's code with whitespace and quote style ignored.
+      local function code_of(line) return (line:gsub("%s+", ""):gsub("'", '"')) end
+
+      --- The diff joins neighbouring edits into one hunk, so a new line next to an old, unformatted
+      --- one would drag the old line in. Split a same-size hunk into one edit per line when every
+      --- line keeps its own code (only spacing or quotes change); hunks that move code between
+      --- lines (rewrapping) stay whole, since applying part of them would break the code.
+      ---@param old string[]
+      ---@param new string[]
+      ---@param hunks integer[][]
+      ---@return integer[][]
+      local function split_edits(old, new, hunks)
+        local out = {}
+        for _, h in ipairs(hunks) do
+          local sa, ca, sb, cb = h[1], h[2], h[3], h[4]
+          local independent = ca == cb and ca > 1
+          for k = 0, independent and ca - 1 or -1 do
+            if code_of(old[sa + k]) ~= code_of(new[sb + k]) then
+              independent = false
+              break
+            end
+          end
+          if independent then
+            for k = 0, ca - 1 do
+              if old[sa + k] ~= new[sb + k] then table.insert(out, { sa + k, 1, sb + k, 1 }) end
+            end
+          else
+            table.insert(out, h)
+          end
+        end
+        return out
+      end
+
+      --- CLI formatters for a save. Python and Go normally format through their attached server,
+      --- which can't return its output without applying it, so their CLI formatter runs here.
+      ---@param bufnr integer
+      ---@return string[]
+      local function save_formatters(bufnr)
+        local names = {}
+        for _, f in ipairs((conform.list_formatters_to_run(bufnr))) do table.insert(names, f.name) end
+        if #names == 0 then
+          local ft = vim.bo[bufnr].filetype
+          if ft == "python" then names = { (fc.python(vim.api.nvim_buf_get_name(bufnr))) } end
+          if ft == "go" then names = { "gofmt" } end
+        end
+        return names
+      end
+
+      --- Format only the lines changed since HEAD. Returns false when nothing could be done this way
+      --- (no CLI formatter and no server that formats ranges).
+      ---@param bufnr integer
+      ---@param base string[]
+      ---@return boolean
+      local function format_changed_lines(bufnr, base)
+        local lines = vim.api.nvim_buf_get_lines(bufnr, 0, -1, false)
+        if vim.bo[bufnr].fileformat == "dos" then
+          for i, l in ipairs(base) do base[i] = l:gsub("\r$", "") end
+        end
+        local ranges = changed_ranges(base, lines)
+        if #ranges == 0 then
+          clear_conform_errors(bufnr)
+          return true
+        end
+        local file = vim.fn.fnamemodify(vim.api.nvim_buf_get_name(bufnr), ":t")
+        local names = save_formatters(bufnr)
+
+        if #names == 0 then
+          -- Server-only filetypes: format each changed range, bottom up, where the server can.
+          local clients = vim.lsp.get_clients({ bufnr = bufnr, method = "textDocument/rangeFormatting" })
+          if #clients == 0 then return false end
+          local progress = _G.Tool_Progress and _G.Tool_Progress.start({ client = clients[1].name, title = "Formatting changes", message = file })
+          for i = #ranges, 1, -1 do
+            local r = ranges[i]
+            local last = vim.api.nvim_buf_get_lines(bufnr, r[2] - 1, r[2], false)[1] or ""
+            pcall(vim.lsp.buf.format, { bufnr = bufnr, id = clients[1].id, async = false, timeout_ms = 1000, range = { start = { r[1], 0 }, ["end"] = { r[2], #last } } })
+          end
+          if progress then progress:finish({ title = "Formatted changes in " .. file }) end
+          return true
+        end
+
+        local timeout = vim.fn.has("win32") == 1 and 3000 or 1000
+        if vim.tbl_contains(names, "black") then timeout = math.max(timeout, 3000) end
+        local progress = _G.Tool_Progress and _G.Tool_Progress.start({ client = table.concat(names, ", "), title = "Formatting changes", message = file })
+        local err, formatted = conform.format_lines(names, lines, { bufnr = bufnr, timeout_ms = timeout, quiet = true })
+        if err or not formatted then
+          if progress then progress:fail({ title = "Format failed: " .. file }) end
+          handle_conform_errors(err and err.message or "formatter returned nothing", bufnr)
+          return true
+        end
+        clear_conform_errors(bufnr)
+
+        -- Apply, bottom up, each formatter edit whose span in the buffer overlaps a changed line.
+        local edits = split_edits(lines, formatted, diff(table.concat(lines, "\n") .. "\n", table.concat(formatted, "\n") .. "\n", { result_type = "indices", linematch = 60 }) --[[@as integer[][] ]])
+        local applied = 0
+        for i = #edits, 1, -1 do
+          local sa, ca, sb, cb = unpack(edits[i])
+          local first, last = sa, ca > 0 and (sa + ca - 1) or (sa + 1)
+          for _, r in ipairs(ranges) do
+            if first <= r[2] and last >= r[1] then
+              local replacement = vim.list_slice(formatted, sb, sb + cb - 1)
+              if ca > 0 then
+                vim.api.nvim_buf_set_lines(bufnr, sa - 1, sa - 1 + ca, false, replacement)
+              else
+                vim.api.nvim_buf_set_lines(bufnr, sa, sa, false, replacement)
+              end
+              applied = applied + 1
+              break
+            end
+          end
+        end
+        if progress then
+          progress:finish({ title = (applied > 0 and "Formatted changes in " or "Changes already formatted in ") .. file })
+        end
+        return true
+      end
+
       conform.setup({
         formatters_by_ft = {
           javascript = js_formatter,
@@ -2686,6 +2904,9 @@ require("lazy").setup({
         },
         notify_on_error = false,
         format_on_save = function(bufnr)
+          local base = git_base(vim.api.nvim_buf_get_name(bufnr))
+          if base and format_changed_lines(bufnr, base) then return nil end
+          if base then return nil end -- in Git, but nothing can format just the changed lines
           local timeout = vim.fn.has("win32") == 1 and 3000 or 1000
           return {
             timeout_ms = timeout,
