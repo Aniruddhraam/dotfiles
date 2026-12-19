@@ -3456,10 +3456,9 @@ require("lazy").setup({
       smear_between_neighbor_lines = true,
       smear_between_buffers = true,
       scroll_buffer_space = true,
-      filetypes_disabled = {
-        "alpha", "snacks_picker_list", "snacks_picker_input", "snacks_layout_box",
-        "aerial", "trouble", "fzf", "terminals",
-      },
+      -- Skip only dashboard and terminal/TUI buffers where cursor smearing is unwanted; keep
+      -- sidebars (Snacks explorer, Aerial, Trouble) animated normally.
+      filetypes_disabled = { "alpha", "fzf", "terminals" },
     },
   },
 
