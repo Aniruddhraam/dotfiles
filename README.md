@@ -9,11 +9,12 @@ Two dotfiles in one repo: a Neovim setup (one `init.lua` plus a small terminal m
 | `init.lua` | The Neovim configuration, split into numbered sections (see below) |
 | `lua/terminals.lua` | Numbered floating and split terminals (`<C-\>`, `:ToggleTerm`), built only on Neovim's API. It replaces toggleterm.nvim |
 | `lua/python_tools.lua` | Picks the Python type checkers and linters for each project (`:PythonTools` shows them) |
+| `lua/format_configs.lua` | Finds and caches each project's formatter configs, and picks the config or default every formatter uses (`:FormatConfigs` shows them) |
 | `after/ftplugin/python.lua` | Python buffer options (4-space indent, conform `formatexpr`) |
 | `after/ftplugin/rust.lua` | Rust buffer options (a comment after code is not carried onto the next line) |
 | `after/indent/python.lua` | Python indentation that uses treesitter to ignore brackets and `#` inside strings and comments |
 | `shortcuts.md` | The shortcuts sheet that `?` opens as a read-only tab in any project |
-| `formatters/oxfmt.json` | Global oxfmt style, used when a project has no oxfmt or Prettier config |
+| `formatters/` | Personal default styles, used only when a project has no config for that formatter: `oxfmt.json`, `clang-format.yaml`, `rustfmt.toml`, `taplo.toml`, `ruff.toml` |
 | `lazy-lock.json` | Pinned plugin versions |
 | `performance-upgrades.md` | Performance changes applied to this setup and the ones still suggested |
 | `zshrc` | The Zsh configuration. Link it to `~/.zshrc` (see [Zsh configuration](#zsh-configuration)) |
@@ -74,11 +75,27 @@ Servers are enabled in section 3 and must be installed and on `PATH`. The config
 
 Format-on-save is on (via conform.nvim) and falls back to the LSP formatter. Formatter errors show up as diagnostics and quickfix entries. Use `:ConformErrors` or `<leader>ce` to review them.
 
-oxfmt follows the nearest formatting config between the file and its project root. That can be an oxfmt config (`.oxfmtrc.json`, `.oxfmtrc.jsonc`, `oxfmt.config.ts` and the other `oxfmt.config.*` variants) or a Prettier config (`.prettierrc*`, `prettier.config.*`, or a `"prettier"` key in `package.json`). Prettier configs are converted with oxfmt's own `--migrate=prettier` into a cache directory, so nothing is written to the project. Projects with neither use the global style in `formatters/oxfmt.json` (oxfmt's defaults: 2-space indent, double quotes, 100 columns). A project's `.editorconfig` still sets indentation, line width and line endings on top of the global style.
+Every formatter that reads a config file uses the nearest one of its own between the file and its project root (the open project, else the Git root; outside a project, only the file's folder). A subfolder's config therefore overrides the root's. The project's config is passed exactly as written, with nothing overriding it. Files without one use your defaults in `formatters/`:
+
+| Formatter | Project configs | Default |
+| --- | --- | --- |
+| `clang-format` | `.clang-format`, `_clang-format` | `formatters/clang-format.yaml` (tabs, width 4) |
+| `rustfmt` | `.rustfmt.toml`, `rustfmt.toml` | `formatters/rustfmt.toml` (tabs, width 4) |
+| `taplo` | `.taplo.toml`, `taplo.toml` | `formatters/taplo.toml` (taplo's defaults) |
+| `ruff` / `black` | `.ruff.toml`, `ruff.toml`, `pyproject.toml` with `[tool.ruff]` or `[tool.black]` | `formatters/ruff.toml` (Ruff's defaults, Black's style) |
+| `oxfmt` / Prettier | oxfmt configs (`.oxfmtrc.json`, `.oxfmtrc.jsonc`, `oxfmt.config.*`), Prettier configs (`.prettierrc*`, `prettier.config.*`, a `"prettier"` key in `package.json`) | `formatters/oxfmt.json` (2-space indent, double quotes, 100 columns), plus the project's `.editorconfig` |
+
+Some project rules need more than passing the file along, and none of them are dropped silently:
+
+- **Prettier configs** run the project's own Prettier (`node_modules/.bin/prettier`, or one on `PATH`), so every option and plugin applies. Without Prettier, oxfmt converts the config with `--migrate=prettier` into a cache directory (nothing is written to the project) and warns about any option it can't apply.
+- **rustfmt** leaves off the `--edition` from Cargo.toml when the config sets its own `edition`. It runs nightly-only options (`imports_granularity` and the like) on nightly rustfmt when a rustup nightly toolchain is installed, and warns that they are skipped when it isn't.
+- **Black** reads the exact `pyproject.toml` whose `[tool.black]` chose it. **taplo** runs from its config's folder so `[[rule]]` globs resolve as they do on the command line. **clang-format** reads the file itself, so `BasedOnStyle: InheritParentConfig` works. The Ruff server falls back to `formatters/ruff.toml` through its `configuration` setting.
+
+Config locations are cached, so saving never searches the disk. Each project is scanned once in the background with `fd` (honouring `.gitignore`), at startup, on `:cd`, or when one of its files opens. After that, a folder and everything below it is rescanned when a file is created there: a new file saved from Neovim, an add, rename, move, copy or delete in the file explorer, or a change its watcher sees. Coming back to Neovim (focus) or leaving a terminal rescans the project to catch files made elsewhere. A lookup takes about 10 µs. Each config found shows as a bottom-right progress line (`✔ Found sub/.clang-format clang-format`), at startup or as soon as it appears. `:FormatConfigs` lists the project's configs and which one the current buffer uses, and `:FormatConfigs!` rescans first. Configs inside gitignored folders (`node_modules`, build output) are not cached.
 
 In Python files, `ty` checks types and Ruff lints. A project that configures other tools gets those instead: mypy, pyright, basedpyright, pyrefly or zuban for types, flake8 or pylint for lint. The nearest folder with a config decides, tools come from the project's `.venv` before `PATH`, and `ty` still provides completion, hover and navigation. `:PythonTools` shows what a buffer uses. Run `:lsp restart` after changing a project's tools.
 
-Python formats with `ruff format`, whose default style is Black's (88 columns, double quotes, magic trailing commas). Projects that format with Black get `black` instead: going up from the file to the project root, the nearest folder that configures either formatter decides. `[tool.black]` in pyproject.toml picks black. `[tool.ruff.format]` in pyproject.toml, `[format]` in `ruff.toml`, or any other Ruff config picks Ruff, and an explicit Ruff format section wins over a leftover `[tool.black]` in the same file. Only the file's parent folders are checked, never other folders in the tree, and each config is reread only when it changes, so the check costs well under a millisecond. `:ConformInfo` shows which one a buffer uses. Black runs get 3 s before timing out instead of 1 s, since black needs about 0.8 s for a 3,000-line file.
+Python formats with `ruff format`, whose default style is Black's (88 columns, double quotes, magic trailing commas). Projects that format with Black get `black` instead: going up from the file to the project root, the nearest folder that configures either formatter decides. `[tool.black]` in pyproject.toml picks black. `[tool.ruff.format]` in pyproject.toml, `[format]` in `ruff.toml`, or any other Ruff config picks Ruff, and an explicit Ruff format section wins over a leftover `[tool.black]` in the same file. Each config's headers are reread only when it changes. `:ConformInfo` or `:FormatConfigs` shows which one a buffer uses. Black runs get 3 s before timing out instead of 1 s, since black needs about 0.8 s for a 3,000-line file.
 
 Each Cargo workspace gets one rust-analyzer, shared by all of its member crates, and saving library code runs `cargo check` on the whole workspace. Dependency and std sources opened with go-to-definition join the server you came from instead of starting another one.
 
@@ -163,6 +180,7 @@ Search is literal by default: `/` (and `?` in Visual mode) are prefixed with `\V
 | --- | --- |
 | `:Format` | Format the buffer or visual selection |
 | `:ConformErrors` | Load recent formatter errors into quickfix |
+| `:FormatConfigs[!]` | List the project's formatter configs and the one this buffer uses (`!` rescans first) |
 | `:AsyncDelete [path]` | Delete a file or folder in the background |
 | `:CleanDeletedBuffers` | Close unmodified buffers whose file was deleted on disk |
 | `:ClearProjects` | Remove the legacy project history file |

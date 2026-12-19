@@ -1,0 +1,24 @@
+# Default TOML style: used when no .taplo.toml or taplo.toml sits between the file and its project
+# root. A project's own config always wins and is used exactly as written. These are taplo's
+# built-in defaults, written out so they can be changed in one place.
+[formatting]
+align_entries = false
+align_comments = true
+align_single_comments = true
+array_trailing_comma = true
+array_auto_expand = true
+inline_table_expand = true
+array_auto_collapse = true
+compact_arrays = true
+compact_inline_tables = false
+compact_entries = false
+column_width = 80
+indent_tables = false
+indent_entries = false
+indent_string = "  "
+trailing_newline = true
+reorder_keys = false
+reorder_arrays = false
+reorder_inline_tables = false
+allowed_blank_lines = 2
+crlf = false

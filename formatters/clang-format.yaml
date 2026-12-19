@@ -1,0 +1,6 @@
+# Default C and C++ style: used when no .clang-format or _clang-format sits between the file and
+# its project root. A project's own config always wins and is used exactly as written.
+BasedOnStyle: LLVM
+UseTab: Always
+TabWidth: 4
+IndentWidth: 4

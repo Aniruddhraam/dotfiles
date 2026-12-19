@@ -1,0 +1,14 @@
+# Default Python style: used when no Ruff config (.ruff.toml, ruff.toml, or pyproject.toml with
+# [tool.ruff]) or Black config ([tool.black]) sits between the file and its project root. A
+# project's own config always wins and is used exactly as written. These are Ruff's built-in
+# defaults (Black's style), written out so they can be changed in one place. Linting keeps Ruff's
+# default rules.
+line-length = 88
+indent-width = 4
+
+[format]
+quote-style = "double"
+indent-style = "space"
+skip-magic-trailing-comma = false
+line-ending = "auto"
+docstring-code-format = false

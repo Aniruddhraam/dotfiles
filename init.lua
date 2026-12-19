@@ -2553,106 +2553,19 @@ require("lazy").setup({
         end)
       end
 
-      -- oxfmt style per project: the nearest oxfmt or Prettier config between the file and its
-      -- project root wins; otherwise the global style in formatters/oxfmt.json applies. oxfmt only
-      -- discovers some of these names itself and ignores Prettier configs, so the chosen config is
-      -- always passed explicitly with `-c`.
-      local OXFMT_CONFIGS = {
-        ".oxfmtrc.json", ".oxfmtrc.jsonc",
-        "oxfmt.config.ts", "oxfmt.config.mts", "oxfmt.config.cts", "oxfmt.config.js", "oxfmt.config.mjs", "oxfmt.config.cjs",
-      }
-      local PRETTIER_CONFIGS = {
-        ".prettierrc", ".prettierrc.json", ".prettierrc.json5", ".prettierrc.yaml", ".prettierrc.yml", ".prettierrc.toml",
-        ".prettierrc.js", ".prettierrc.mjs", ".prettierrc.cjs", ".prettierrc.ts", ".prettierrc.mts", ".prettierrc.cts",
-        "prettier.config.js", "prettier.config.mjs", "prettier.config.cjs", "prettier.config.ts", "prettier.config.mts", "prettier.config.cts",
-        -- These count only when they contain a "prettier" key.
-        "package.json", "package.yaml",
-      }
-      local OXFMT_GLOBAL = vim.fn.stdpath("config") .. "/formatters/oxfmt.json"
+      -- Every formatter finds its config through lua/format_configs.lua: the nearest config of its
+      -- own between the file and its project root, used exactly as written, else the personal
+      -- default in formatters/. Config locations are cached per project (scanned in the
+      -- background, rescanned when files are created), so a lookup is a few table reads.
+      local fc = require("format_configs")
+      local OXFMT_GLOBAL = fc.DEFAULTS.oxfmt
 
-      local function has_prettier_key(path)
-        local ok, lines = pcall(vim.fn.readfile, path)
-        if not ok then return false end
-        if path:match("%.json$") then
-          local decoded, pkg = pcall(vim.json.decode, table.concat(lines, "\n"))
-          return decoded and type(pkg) == "table" and pkg.prettier ~= nil
-        end
-        for _, line in ipairs(lines) do
-          if line:match("^prettier:") then return true end
-        end
-        return false
-      end
-
-      --- The project that holds `filename`: the open project when it contains the file, else the
-      --- Git root, else nil.
-      ---@param filename string Absolute path of the file being formatted
-      ---@return string?
-      local function project_root_of(filename)
-        return (_G._project_root and vim.fs.relpath(_G._project_root, filename) and _G._project_root)
-          or vim.fs.root(filename, ".git")
-      end
-
-      --- Find the nearest .clang-format or _clang-format, from the file's directory up to its
-      --- project root, so a subdirectory's config overrides the root's. Nothing above the root
-      --- counts: outside a project only the file's own directory is checked.
-      ---@param filename string Absolute path of the file being formatted
-      ---@return string? path
-      local function find_clang_format_config(filename)
-        local root = project_root_of(filename) or vim.fs.dirname(filename)
-        for dir in vim.fs.parents(filename) do
-          for _, name in ipairs({ ".clang-format", "_clang-format" }) do
-            local path = dir .. "/" .. name
-            if vim.uv.fs_stat(path) then return path end
-          end
-          if dir == root then break end
-        end
-      end
-
-      --- Find the nearest formatting config, from the file's directory up to its project root.
-      --- At the same level, an oxfmt config beats a Prettier config. Cached per directory so
-      --- conform's `args` and `cwd` callbacks don't repeat ~48 fs_stat calls on every save.
-      ---@param filename string Absolute path of the file being formatted
-      ---@return "oxfmt"|"prettier"|nil kind, string? path, string root
-      local format_config_cache = {} ---@type table<string, { at: number, kind: "oxfmt"|"prettier"|nil, path: string?, root: string }>
-      local FORMAT_CONFIG_TTL_MS = 5000
-      local function find_format_config(filename)
-        local file_dir = vim.fs.dirname(filename)
-        local now = vim.uv.now()
-        local cached = format_config_cache[file_dir]
-        if cached and (now - cached.at) < FORMAT_CONFIG_TTL_MS then
-          return cached.kind, cached.path, cached.root
-        end
-        local root = project_root_of(filename) or file_dir
-        local kind, found
-        for dir in vim.fs.parents(filename) do
-          for _, name in ipairs(OXFMT_CONFIGS) do
-            if vim.uv.fs_stat(dir .. "/" .. name) then
-              kind, found = "oxfmt", dir .. "/" .. name
-              break
-            end
-          end
-          if kind then break end
-          for _, name in ipairs(PRETTIER_CONFIGS) do
-            local path = dir .. "/" .. name
-            if vim.uv.fs_stat(path) and (not name:match("^package%.") or has_prettier_key(path)) then
-              kind, found = "prettier", path
-              break
-            end
-          end
-          if kind or dir == root then break end
-        end
-        format_config_cache[file_dir] = { at = now, kind = kind, path = found, root = root }
-        return kind, found, root
-      end
-      vim.api.nvim_create_autocmd("BufWritePost", {
-        group = vim.api.nvim_create_augroup("ConformFormatConfigCache", { clear = true }),
-        pattern = vim.list_extend(vim.deepcopy(OXFMT_CONFIGS), PRETTIER_CONFIGS),
-        callback = function() format_config_cache = {} end,
-      })
-
-      -- oxfmt takes Prettier settings only through `--migrate=prettier`, which writes .oxfmtrc.json
-      -- into its cwd. Run it in a cache directory that links to the project's config (links keep a
-      -- JS config's relative imports working), and redo it whenever the Prettier config changes.
+      -- A Prettier config is formatted by the project's own Prettier (node_modules/.bin/prettier, or
+      -- one on PATH), so every option and plugin applies exactly. Without one, oxfmt takes the
+      -- Prettier settings through `--migrate=prettier`, which writes .oxfmtrc.json into its cwd.
+      -- Run it in a cache directory that links to the project's config (links keep a JS config's
+      -- relative imports working), and redo it whenever the Prettier config changes. Options oxfmt
+      -- can't apply are reported in a warning rather than dropped silently.
       local prettier_failures = {}
       local function oxfmt_config_from_prettier(path)
         local dir = vim.fn.stdpath("cache") .. "/oxfmt-prettier/" .. vim.fn.sha256(path):sub(1, 16)
@@ -2685,6 +2598,12 @@ require("lazy").setup({
           return nil
         end
         progress:finish({ title = "Using " .. name })
+        local skipped = {}
+        for item in ("\n" .. (res.stdout or "") .. "\n" .. (res.stderr or "")):gmatch("\n%s*%- ([^\n]-not supported[^\n]*)") do table.insert(skipped, item) end
+        if #skipped > 0 then
+          vim.notify(("oxfmt can't apply every option in %s:\n  %s\nInstall Prettier in the project (it is then used instead) to apply them all.")
+            :format(path, table.concat(skipped, "\n  ")), vim.log.levels.WARN, { title = "oxfmt" })
+        end
         return out
       end
 
@@ -2724,53 +2643,30 @@ require("lazy").setup({
         return out
       end
 
-      -- Python formats with Ruff, whose default style is Black's (88 columns, double quotes,
-      -- magic trailing commas), unless the project formats with Black. Like Ruff and Black, look
-      -- upward from the file to the project root (or the filesystem root outside a project); the
-      -- nearest folder that configures either formatter decides:
-      --   `[tool.ruff.format]` in pyproject.toml, or `[format]` in ruff.toml   -> Ruff
-      --   `[tool.black]` in pyproject.toml                                      -> Black
-      --   any other Ruff config (`[tool.ruff…]`, ruff.toml, .ruff.toml)         -> Ruff
-      -- The search only goes up, so pyproject.toml files elsewhere in the tree are never read, and
-      -- each config's table headers are cached until the file changes (shared with the type
-      -- checker and linter choice in lua/python_tools.lua).
-      local toml_headers = require("python_tools").config_headers
-
-      --- Conform formatter name for a Python file: "black" or "ruff_format".
-      ---@param filename string Absolute path of the file being formatted
-      ---@return string
-      local function python_formatter(filename)
-        if filename == "" or filename:match("^%a[%w+.-]*://") then return "ruff_format" end
-        local root = project_root_of(filename)
-        for dir in vim.fs.parents(filename) do
-          local pyproject = toml_headers(dir .. "/pyproject.toml") or {}
-          local ruff_toml = toml_headers(dir .. "/.ruff.toml") or toml_headers(dir .. "/ruff.toml")
-          if pyproject["tool.ruff.format"] or (ruff_toml and ruff_toml.format) then return "ruff_format" end
-          if pyproject["tool.black"] then return "black" end
-          if ruff_toml then return "ruff_format" end
-          for header in pairs(pyproject) do
-            if header == "tool.ruff" or vim.startswith(header, "tool.ruff.") then return "ruff_format" end
-          end
-          if dir == root then break end
-        end
-        return "ruff_format"
+      --- JS/TS/CSS/HTML/JSON/YAML/Markdown: the project's own Prettier when its nearest config is a
+      --- Prettier config and Prettier is installed for it, else oxfmt.
+      ---@param bufnr integer
+      local function js_formatter(bufnr)
+        local kind, path = fc.js(vim.api.nvim_buf_get_name(bufnr))
+        if kind == "prettier" and fc.prettier_bin(path) then return { "prettier" } end
+        return { "oxfmt" }
       end
 
       conform.setup({
         formatters_by_ft = {
-          javascript = { "oxfmt" },
-          typescript = { "oxfmt" },
-          javascriptreact = { "oxfmt" },
-          typescriptreact = { "oxfmt" },
-          css = { "oxfmt" },
-          html = { "oxfmt" },
-          json = { "oxfmt" },
-          yaml = { "oxfmt" },
-          markdown = { "oxfmt" },
+          javascript = js_formatter,
+          typescript = js_formatter,
+          javascriptreact = js_formatter,
+          typescriptreact = js_formatter,
+          css = js_formatter,
+          html = js_formatter,
+          json = js_formatter,
+          yaml = js_formatter,
+          markdown = js_formatter,
           -- Prefer in-process LSP formatting when ruff/gopls is attached (zero fork+exec on save),
           -- falling back to the CLI formatter otherwise; [tool.black] projects still run black.
           python = function(bufnr)
-            local fmt = python_formatter(vim.api.nvim_buf_get_name(bufnr))
+            local fmt = fc.python(vim.api.nvim_buf_get_name(bufnr))
             if fmt == "ruff_format" and #vim.lsp.get_clients({ bufnr = bufnr, name = "ruff", method = "textDocument/formatting" }) > 0 then
               return {}
             end
@@ -2807,7 +2703,7 @@ require("lazy").setup({
           oxfmt = {
             command = "oxfmt",
             args = function(_, ctx)
-              local kind, path = find_format_config(ctx.filename)
+              local kind, path = fc.js(ctx.filename)
               local config = (kind == "oxfmt" and path)
                 or (kind == "prettier" and oxfmt_config_from_prettier(path))
                 or global_oxfmt_config(ctx.buf)
@@ -2817,22 +2713,105 @@ require("lazy").setup({
             -- root): oxfmt reads .gitignore, .prettierignore, and .editorconfig from its working
             -- directory.
             cwd = function(_, ctx)
-              local _, path, root = find_format_config(ctx.filename)
+              local _, path, root = fc.js(ctx.filename)
               return path and vim.fs.dirname(path) or root
             end,
             stdin = true,
           },
-          -- With a config between the file and the project root, `-style=file` makes clang-format
-          -- use the nearest one (it searches from -assume-filename's directory, the same order as
-          -- find_clang_format_config, and honours `BasedOnStyle: InheritParentConfig`). Without
-          -- one, format with tabs, width 4.
+          -- The project's own Prettier, for projects with a Prettier config (see js_formatter). It
+          -- resolves the config itself from the file path, as `prettier --write` does.
+          prettier = {
+            inherit = false,
+            command = function(_, ctx)
+              local _, path = fc.js(ctx.filename)
+              return path and fc.prettier_bin(path) or "prettier"
+            end,
+            args = { "--stdin-filepath", "$FILENAME" },
+            cwd = function(_, ctx)
+              local _, path, root = fc.js(ctx.filename)
+              return path and vim.fs.dirname(path) or root
+            end,
+            stdin = true,
+          },
+          -- With a project config, `-style=file` lets clang-format read the nearest one itself
+          -- (searching from -assume-filename's folder, in the same order, and honouring
+          -- `BasedOnStyle: InheritParentConfig`). Without one, formatters/clang-format.yaml.
           ["clang-format"] = {
             prepend_args = function(_, ctx)
-              if find_clang_format_config(ctx.filename) then return { "-style=file" } end
-              return { "-style={UseTab: Always, TabWidth: 4, IndentWidth: 4}" }
+              if fc.find(ctx.filename, fc.NAMES["clang-format"]) then return { "-style=file" } end
+              return { "-style=file:" .. fc.DEFAULTS["clang-format"] }
             end,
           },
-          rustfmt = { prepend_args = { "--config", "hard_tabs=true,tab_spaces=4" } },
+          -- The project's rustfmt config (or formatters/rustfmt.toml), passed with --config-path and
+          -- nothing overriding it: conform's --edition from Cargo.toml is left off when the config
+          -- sets its own edition, and nightly-only options run on nightly rustfmt when it is
+          -- installed (fc.rustfmt_toolchain warns when it isn't). It runs from the config's folder,
+          -- so a rust-toolchain.toml there picks the toolchain as `cargo fmt` would.
+          rustfmt = {
+            args = function(self, ctx)
+              local path = fc.find(ctx.filename, fc.NAMES.rustfmt)
+              local args = { "--emit=stdout" }
+              if not (path and fc.rustfmt_sets_edition(path)) then
+                local edition = require("conform.util").parse_rust_edition(ctx.dirname) or self.options.default_edition
+                table.insert(args, "--edition=" .. edition)
+              end
+              vim.list_extend(args, { "--config-path", path or fc.DEFAULTS.rustfmt })
+              local toolchain = path and fc.rustfmt_toolchain(path)
+              if toolchain then table.insert(args, 1, toolchain) end
+              return args
+            end,
+            cwd = function(_, ctx)
+              local path = fc.find(ctx.filename, fc.NAMES.rustfmt)
+              return path and vim.fs.dirname(path)
+            end,
+          },
+          -- taplo resolves a config's [[rule]] include globs from its working directory, so run it
+          -- from the config's folder.
+          taplo = {
+            args = function(_, ctx)
+              local path = fc.find(ctx.filename, fc.NAMES.taplo)
+              return { "format", "--config", path or fc.DEFAULTS.taplo, "--stdin-filepath", "$FILENAME", "-" }
+            end,
+            cwd = function(_, ctx)
+              local path = fc.find(ctx.filename, fc.NAMES.taplo)
+              return path and vim.fs.dirname(path)
+            end,
+          },
+          -- Ruff's command line (used when the ruff server isn't attached). With a project config,
+          -- Ruff discovers it itself from --stdin-filename (keeping its own path resolution and
+          -- `extend` chains); without one, formatters/ruff.toml. The server gets the same default
+          -- through its `configuration` setting (section 3).
+          ruff_format = {
+            args = function(_, ctx)
+              local _, config = fc.python(ctx.filename)
+              local args = { "format", "--force-exclude" }
+              if not config then vim.list_extend(args, { "--config", fc.DEFAULTS.ruff }) end
+              return vim.list_extend(args, { "--stdin-filename", "$FILENAME", "-" })
+            end,
+            range_args = function(_, ctx)
+              local _, config = fc.python(ctx.filename)
+              local args = { "format", "--force-exclude" }
+              if not config then vim.list_extend(args, { "--config", fc.DEFAULTS.ruff }) end
+              local range = ("%d:%d-%d:%d"):format(ctx.range.start[1], ctx.range.start[2] + 1, ctx.range["end"][1], ctx.range["end"][2] + 1)
+              return vim.list_extend(args, { "--range", range, "--stdin-filename", "$FILENAME", "-" })
+            end,
+            cwd = function(_, ctx)
+              local _, config = fc.python(ctx.filename)
+              return config and vim.fs.dirname(config)
+            end,
+          },
+          -- Black reads the exact pyproject.toml whose [tool.black] chose it, even when a nearer
+          -- pyproject.toml without one would be Black's own pick.
+          black = {
+            prepend_args = function(_, ctx)
+              local _, config = fc.python(ctx.filename)
+              return config and { "--config", config } or {}
+            end,
+            cwd = function(_, ctx)
+              local _, config = fc.python(ctx.filename)
+              return config and vim.fs.dirname(config)
+            end,
+          },
         },
       })
 
@@ -3816,6 +3795,14 @@ vim.lsp.config("ruff", {
   cmd = python_tools.cmd("ruff", { "server" }, { RAYON_NUM_THREADS = "4" }),
   filetypes = { "python" },
   root_dir = python_tools.root_dir("ruff"),
+  -- A project's own Ruff config always wins (filesystemFirst); files without one format with the
+  -- personal default in formatters/ruff.toml, the same file conform's ruff_format falls back to.
+  init_options = {
+    settings = {
+      configuration = vim.fn.stdpath("config") .. "/formatters/ruff.toml",
+      configurationPreference = "filesystemFirst",
+    },
+  },
   on_init = python_tools.diagnostics_only,
 })
 for _, name in ipairs({ "pyright", "basedpyright" }) do
@@ -4361,6 +4348,11 @@ function Tool_Progress.start(opts)
   end
   return item
 end
+
+-- Formatter configs: cache where each project's formatter configs live (scanned in the background,
+-- rescanned when files are created) and show each one found as a progress line. See
+-- lua/format_configs.lua.
+require("format_configs").setup()
 
 -- Diagnostic re-checks. After an edit, servers recompute diagnostics without reporting $/progress
 -- (texlab takes ~0.3s), so track each one: pull

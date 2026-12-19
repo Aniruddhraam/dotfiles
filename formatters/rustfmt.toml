@@ -1,0 +1,4 @@
+# Default Rust style: used when no .rustfmt.toml or rustfmt.toml sits between the file and its
+# project root. A project's own config always wins and is used exactly as written.
+hard_tabs = true
+tab_spaces = 4
