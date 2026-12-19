@@ -5629,6 +5629,17 @@ vim.keymap.set('n', '<leader>w', function()
   _G.Close_File(0)
 end, { noremap = true, silent = true, desc = "Close File (and its Split)" })
 
+-- Macros are off. blink.cmp turns completion, signature help and its keymaps off while a register
+-- is being recorded or replayed, and with cmdheight=0 nothing shows "recording @k", so a stray `qk`
+-- silently ended LSP suggestions (2026-12-14). `q` can no longer start a recording; it only stops
+-- one that is already running, so a session is never stuck recording. `Q` and `@` replay nothing.
+-- This also removes `q:`/`q/`/`q?` (command-line window) and `@:`. Buffer-local `q` mappings
+-- (file explorer, image viewer, shortcuts sheet, plugin panels) take precedence and still close
+-- their windows.
+vim.keymap.set("n", "q", function() return vim.fn.reg_recording() ~= "" and "q" or "" end,
+  { expr = true, desc = "Macros disabled (q only stops a running recording)" })
+vim.keymap.set({ "n", "x" }, { "Q", "@" }, "<Nop>", { desc = "Macros disabled" })
+
 -- General core bindings
 vim.keymap.set('n', '<leader>q', function()
   local is_dashboard = vim.bo.filetype == "alpha"
@@ -6590,3 +6601,6 @@ vim.keymap.set('t', '<M-t>', '<cmd>lua _G.Term_New()<CR>', { noremap = true, sil
 vim.keymap.set('t', '<M-w>', '<cmd>lua _G.Term_Close()<CR>', { noremap = true, silent = true })
 vim.keymap.set('t', '<M-]>', '<cmd>lua _G.Term_Next()<CR>', { noremap = true, silent = true })
 vim.keymap.set('t', '<M-[>', '<cmd>lua _G.Term_Prev()<CR>', { noremap = true, silent = true })
+-- Swallow <M-]> / <M-[> outside Terminal mode so Neovim does not fall back to <Esc>] / <Esc>[
+-- (which triggers the ] / [ prefix in Normal mode, e.g. in the file explorer).
+vim.keymap.set({ 'n', 'x', 'i' }, { '<M-]>', '<M-[>' }, '<Nop>', { silent = true, desc = "Ignore terminal-switch key outside Terminal mode" })
