@@ -238,6 +238,10 @@ function Terminal:_set_options()
   bo.buflisted = false
   local win = self.window
   if self:is_split() then set_wo(win, self.direction == "vertical" and "winfixwidth" or "winfixheight", true) end
+  -- Every open makes a new window, and TermOpen (init.lua) only fires for the first one. With the
+  -- global 'scrolloff' a click near the top or bottom edge would scroll the view.
+  set_wo(win, "scrolloff", 0)
+  set_wo(win, "wrap", false)
   if config.hide_numbers then
     set_wo(win, "number", false)
     set_wo(win, "relativenumber", false)

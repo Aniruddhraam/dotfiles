@@ -6402,6 +6402,10 @@ local function term_leave()
     saved_selectmode = nil
   end
 end
+--- Return to Terminal mode, unless the view is scrolled back.
+local function term_resume()
+  if vim.bo.buftype == "terminal" and vim.fn.line("w$") == vim.fn.line("$") then vim.cmd.startinsert() end
+end
 vim.api.nvim_create_autocmd("TermOpen", {
   group = term_group,
   callback = function(args)
@@ -6413,12 +6417,39 @@ vim.api.nvim_create_autocmd("TermOpen", {
     wo.cursorline = false
     wo.scrolloff = 0
     vim.bo[args.buf].scrollback = 100000
-    -- Copy-on-select: releasing the mouse after a drag yanks the selection to the system clipboard.
-    vim.keymap.set("v", "<LeftRelease>", '"+ygv', { buf = args.buf, silent = true, desc = "Copy selection" })
-    vim.keymap.set("v", "<RightMouse>", '"+y', { buf = args.buf, silent = true, desc = "Copy selection" })
-    vim.keymap.set("n", "<RightMouse>", '"+p', { buf = args.buf, silent = true, desc = "Paste" })
+    -- Neovim leaves Terminal mode on every click the program does not read itself, and typed keys
+    -- are then Normal-mode commands. So each mouse action goes back to the prompt when the button
+    -- is released, except while the view is scrolled back.
+    local function map(mode, lhs, rhs, desc)
+      vim.keymap.set(mode, lhs, rhs, { buf = args.buf, silent = true, desc = desc })
+    end
+    -- Copy-on-select. A drag of one cell is a click that slipped, so it leaves the clipboard alone.
+    local function copy_drag()
+      local from, to = vim.fn.getpos("v"), vim.fn.getpos(".")
+      local slip = from[2] == to[2] and math.abs(from[3] - to[3]) <= 1
+      vim.cmd.normal({ slip and vim.keycode("<Esc>") or '"+y', bang = true })
+      term_resume()
+    end
+    local function copy_words() vim.cmd.normal({ '"+y', bang = true }); term_resume() end
+    map("x", "<LeftRelease>", copy_drag, "Copy selection")
+    map("x", { "<2-LeftRelease>", "<3-LeftRelease>" }, copy_words, "Copy word or line")
+    map("x", "<RightMouse>", '"+y', "Copy selection")
+    map("n", "<RightMouse>", '"+p', "Paste")
+    map("n", { "<LeftRelease>", "<RightRelease>", "<MiddleRelease>" }, term_resume, "Back to the prompt")
+    map("n", "<ScrollWheelDown>", function()
+      vim.cmd.normal({ vim.keycode("<ScrollWheelDown>"), bang = true })
+      term_resume()
+    end, "Scroll down, back to the prompt at the end")
     term_enter()
   end,
+})
+-- Scrolling down at the very end leaves Terminal mode too, so go straight back in that case.
+local wheel_down, last_key = vim.keycode("<ScrollWheelDown>"), nil
+vim.on_key(function(key) last_key = key end, vim.api.nvim_create_namespace("TermWheel"))
+vim.api.nvim_create_autocmd("ModeChanged", {
+  group = term_group,
+  pattern = "t:nt",
+  callback = function() if last_key == wheel_down then vim.schedule(term_resume) end end,
 })
 vim.api.nvim_create_autocmd({ "BufEnter", "WinEnter", "TermEnter" }, { group = term_group, callback = term_enter })
 vim.api.nvim_create_autocmd({ "BufLeave", "WinLeave" }, { group = term_group, callback = term_leave })
@@ -6701,6 +6732,8 @@ local function Terminals()
   if not terminals.configured then
     terminals.setup({
       size = 20, direction = "float", open_mapping = [[<C-\>]], float_opts = { border = "rounded" },
+      persist_mode = false, -- always reopen ready to type
+      auto_scroll = false, -- Neovim already follows output while the cursor is on the last line
       on_open = function(term)
         if _G.Update_Term_Winbar then _G.Update_Term_Winbar(term.window) end
         vim.cmd("startinsert!")
@@ -6719,10 +6752,10 @@ vim.api.nvim_create_user_command("ToggleTermToggleAll", function() Terminals().t
 -- :[N]TermExec cmd='...' [go_back=0] [open=0] plus the :ToggleTerm arguments.
 vim.api.nvim_create_user_command("TermExec", function(opts) Terminals().exec_command(opts.args, opts.count) end,
   { count = true, nargs = "*", complete = function(...) return Terminals().complete(true)(...) end, desc = "Run a command in a terminal" })
--- <C-\> toggles from Normal and Insert mode ([N]<C-\> for terminal N). Inside a terminal, the
+-- <C-\> toggles from Normal, Insert and Visual mode ([N]<C-\> for terminal N). Inside a terminal, the
 -- module maps it in Terminal mode.
 vim.keymap.set('n', [[<C-\>]], '<Cmd>execute v:count . "ToggleTerm"<CR>', { silent = true, desc = "Toggle Terminal" })
-vim.keymap.set('i', [[<C-\>]], '<Esc><Cmd>ToggleTerm<CR>', { silent = true, desc = "Toggle Terminal" })
+vim.keymap.set({ 'i', 'x', 's' }, [[<C-\>]], '<Esc><Cmd>ToggleTerm<CR>', { silent = true, desc = "Toggle Terminal" })
 
 local _lazygit_instance = nil
 function _lazygit_toggle()
