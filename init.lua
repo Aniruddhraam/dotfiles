@@ -1507,6 +1507,25 @@ require("lazy").setup({
         [".ccls-cache"] = true, [".zig-cache"] = true,
       }
 
+      -- fd globs for folders the `/` search skips: every dot-folder plus the heavy ones above. The
+      -- trailing slash limits them to folders, so dotfiles such as .gitignore are still found.
+      local search_exclude = { ".*/", "venv/" }
+      for name in pairs(expand_skip_dirs) do
+        if name:sub(1, 1) ~= "." then search_exclude[#search_exclude + 1] = name .. "/" end
+      end
+
+      --- Explorer finder that skips `search_exclude` while searching. The source's own `exclude`
+      --- option would also hide those folders from the normal tree view.
+      ---@param opts snacks.picker.explorer.Config
+      ---@type snacks.picker.finder
+      local function explorer_finder(opts, ctx)
+        if not ctx.filter:is_empty() then
+          opts = Snacks.picker.util.shallow_copy(opts)
+          opts.exclude = vim.list_extend(vim.list_extend({}, opts.exclude or {}), search_exclude)
+        end
+        return require("snacks.picker.source.explorer").explorer(opts, ctx)
+      end
+
       -- Lazy-cached modules hoisted outside explorer_format so rendering every visible row avoids
       -- per-row require() and Vimscript bridge calls.
       local cached_snacks_git, cached_snacks_tree, cached_devicons
@@ -1965,6 +1984,7 @@ require("lazy").setup({
           ui_select = false, -- Keep fzf-lua as the vim.ui.select picker.
           sources = {
             explorer = {
+              finder = explorer_finder,
               hidden = true,
               ignored = true,
               follow_file = false,
