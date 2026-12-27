@@ -1,6 +1,6 @@
 # Neovim and Zsh Configuration
 
-Two dotfiles in one repo: a Neovim setup (one `init.lua` plus a small terminal module) and a Zsh setup. The Neovim setup is built on [lazy.nvim](https://github.com/folke/lazy.nvim). It targets **Neovim 0.12+** and is tuned for the [Ghostty](https://ghostty.org) terminal on Linux. Parts of it also handle macOS and Windows paths. The Zsh setup (`zshrc`) loads [Oh My Zsh](https://ohmyz.sh)'s library and plugins and the [Powerlevel10k](https://github.com/romkatv/powerlevel10k) prompt through the [antidote](https://antidote.sh) plugin manager, and is written for Linux.
+Two dotfiles in one repo: a Neovim setup (one `init.lua` plus a few Lua modules) and a Zsh setup. The Neovim setup is built on [lazy.nvim](https://github.com/folke/lazy.nvim). It targets **Neovim 0.13+** and is tuned for the [Ghostty](https://ghostty.org) terminal on Linux. Parts of it also handle macOS and Windows paths. The Zsh setup (`zshrc`) loads [Oh My Zsh](https://ohmyz.sh)'s library and plugins and the [Powerlevel10k](https://github.com/romkatv/powerlevel10k) prompt through the [antidote](https://antidote.sh) plugin manager, and is written for Linux.
 
 ## Repository layout
 
@@ -10,6 +10,8 @@ Two dotfiles in one repo: a Neovim setup (one `init.lua` plus a small terminal m
 | `lua/terminals.lua` | Numbered floating and split terminals (`<C-\>`, `:ToggleTerm`), built only on Neovim's API. It replaces toggleterm.nvim |
 | `lua/python_tools.lua` | Picks the Python type checkers and linters for each project (`:PythonTools` shows them) |
 | `lua/format_configs.lua` | Finds and caches each project's formatter configs, and picks the config or default every formatter uses (`:FormatConfigs` shows them) |
+| `lua/vim_img.lua` | Shows image files, notebook plots and local Markdown images with Neovim's built-in `vim.ui.img`. It replaces image.nvim |
+| `lua/load_image_nvim.lua` | Lets Molten draw its plots through `lua/vim_img.lua` |
 | `after/ftplugin/python.lua` | Python buffer options (4-space indent, conform `formatexpr`) |
 | `after/ftplugin/rust.lua` | Rust buffer options (a comment after code is not carried onto the next line) |
 | `after/indent/python.lua` | Python indentation that uses treesitter to ignore brackets and `#` inside strings and comments |
@@ -19,9 +21,9 @@ Two dotfiles in one repo: a Neovim setup (one `init.lua` plus a small terminal m
 | `performance-upgrades.md` | Performance changes applied to this setup and the ones still suggested |
 | `zshrc` | The Zsh configuration. Link it to `~/.zshrc` (see [Zsh configuration](#zsh-configuration)) |
 | `zsh_plugins.txt` | The Zsh plugins antidote loads, in load order. Link it to `~/.zsh_plugins.txt` |
-| `zshenv` | Loads Cargo's environment and defers `/etc/zshrc` until after the instant prompt. Link it to `~/.zshenv` |
+| `zshenv` | Loads the Cargo and Vite+ environments, also for scripts, and defers `/etc/zshrc` until after the instant prompt. Link it to `~/.zshenv` |
 | `p10k.zsh` | The Powerlevel10k prompt configuration. Link it to `~/.p10k.zsh` |
-| `ghostty_config` | The Ghostty configuration, including the `Ctrl+Alt+Shift+J` screen-dump binding. Link it to `~/.config/ghostty/config` |
+| `ghostty_config` | The Ghostty configuration, including the `Ctrl+Alt+Shift+J` screen-dump binding. Link it to `~/.config/ghostty/config`. On a laptop with two GPUs, also see [Ghostty on the Intel GPU](performance-upgrades.md#ghostty-on-the-intel-gpu-outside-this-repo) |
 
 ## Neovim configuration
 
@@ -49,7 +51,7 @@ lazy.nvim bootstraps itself on first launch and installs the plugins. Run `:chec
 
 ### Requirements
 
-- Neovim 0.12 or newer, and `git`
+- Neovim 0.13 or newer, and `git`
 - A [Nerd Font](https://www.nerdfonts.com) set in the terminal
 - [`fzf`](https://github.com/junegunn/fzf) and [`fd`](https://github.com/sharkdp/fd) (fuzzy finding and directory browsing)
 - A C compiler (treesitter parsers)
@@ -110,24 +112,25 @@ Rust files that no `mod` declaration reaches yet are still analysed. rust-analyz
 | Editing | blink.cmp, mini.pairs, mini.bufremove, conform, treesitter |
 | Git | gitsigns, lazygit (in a floating terminal) |
 | Diagnostics and debugging | trouble, nvim-dap with dap-ui and delve (Go) |
-| Notebooks and media | molten-nvim, image.nvim, pdfpreview.nvim, render-markdown, rainbow_csv |
+| Notebooks and media | molten-nvim, pdfpreview.nvim, render-markdown, rainbow_csv. Images are drawn by `lua/vim_img.lua` |
 | Sessions | auto-session, alpha (dashboard) |
 
-Most plugins load lazily, on a command, key, filetype, or `VeryLazy`. `image.nvim` only loads when an image file is opened. `pdfpreview.nvim` loads at startup so it can take over `.pdf` buffers.
+Most plugins load lazily, on a command, key, filetype, or `VeryLazy`. `pdfpreview.nvim` loads with the first PDF or `:Pdf…` command, and the image viewer with the first image file or Markdown buffer.
 
 ### Key features
 
 - **Projects and sessions.** The dashboard and auto-session save and restore tabs and buffers per project. `<leader>p` restores an active project, and `<leader>fp` opens a recent one in the file explorer.
-- **Sidebar layout.** The file explorer (Snacks Explorer) and Aerial keep fixed widths and never take over the window when the last file closes. `<M-e>` and `<M-S-e>` cycle focus between the tree, the code window and the outline.
+- **Sidebar layout.** The file explorer (Snacks Explorer) and Aerial keep fixed widths and never take over the window when the last file closes. `<M-e>` and `<M-S-e>` cycle focus between the tree, the code window and the outline. Searching the explorer with `/` skips dot-folders and heavy folders (`node_modules`, `target`, `build`, `dist`, `__pycache__`, `venv`); dotfiles are still found, and the tree itself is not filtered.
 - **Tool progress.** Work that never arrives as LSP progress shows in the bottom-right corner in the same style: formatter runs (black, oxfmt, rustfmt and the rest), slow diagnostic re-checks after an edit (such as texlab's), jupytext and LibreOffice conversions, explorer background deletes, and lazy.nvim's update check.
 - **Notebooks.** `.ipynb` files open as `py:percent` scripts through jupytext and are converted back on save. Molten runs cells inline.
 - **Python indentation.** Enter indents like Vim's own Python indent: one level after a colon, a hanging indent inside brackets, and a dedent after `return`, `pass`, `break`, `continue` and `raise`. Brackets and `#` inside strings and comments are ignored, including in a docstring that is not closed yet, so `if c == "(":` no longer pushes the next line under the `(`.
 - **Rust comments.** Enter or `o` on a line that ends in a comment, such as `println!("hi"); // note`, starts a normal line at the code's indent instead of another `//` under the first one. Lines that start with `//`, `///` or `//!` still continue the comment.
+- **Images.** Image files open as pictures, and Molten plots and local Markdown images show inline, through the Kitty graphics protocol. Formats other than PNG are converted with ImageMagick. An image that is partly scrolled out of view is hidden until it fits again.
 - **PDF and Word documents.** PDFs render page by page inside the buffer through the Kitty graphics protocol: `j`/`k` scroll, `h`/`l` pan, `+`/`-` zoom, `0` fits the width, `{n}G` jumps to a page and `q` closes. A `.docx` file offers to convert to PDF with LibreOffice for the same preview, or to open in the OS viewer. This needs a terminal that supports the Kitty graphics protocol, such as Ghostty.
 - **Binary and large files.** Known binary types open in the OS viewer, and data files (parquet and similar) show a text preview. Unknown binaries are refused after a NUL-byte check. Files over 2 MB skip syntax, treesitter and LSP.
-- **External changes.** Files changed or deleted on disk are detected on focus, buffer switch and idle, without the blocking E211 prompt.
-- **Terminal buffers.** Terminals hide editor chrome and keep a large scrollback. A mouse drag selects and copies to the system clipboard. Hold Shift while dragging to use Ghostty's own selection instead. `Ctrl+Click` opens a URL, including one that wraps across lines.
-- **Clickable links.** `Ctrl+Click` opens the link under the mouse in any buffer, in Normal, Insert and Visual mode, and in hover popups. A URL opens in the browser wherever it appears: code comments, plain text, terminals. In Markdown, `[text](target)`, `![alt](target)` and reference links (`[text][ref]`, `[ref]`) open a URL in the browser, a relative file path in the editor, and `#heading` or `file.md#heading` jump to that heading. Clicks land on the right link even when render-markdown hides the link syntax, including on wrapped lines. With no link under the mouse, `Ctrl+Click` keeps Neovim's default tag jump (go to definition through LSP).
+- **External changes.** Neovim's built-in `autoread` watcher picks up files changed or deleted on disk. A changed file reloads with a notification, and a deleted one stays open in memory, without the blocking E211 prompt.
+- **Terminal buffers.** Terminals hide editor chrome and keep 10,000 lines of scrollback. A mouse drag, double-click or triple-click selects and copies to the system clipboard, then returns to the prompt unless the view is scrolled back. Terminals always reopen ready to type. Hold Shift while dragging to use Ghostty's own selection instead.
+- **Links.** `gx` (built into Neovim) opens the URL, file path or LSP document link under the cursor with the system's default app. `Ctrl+Click` is Neovim 0.13's own mapping: it adds or removes a cursor for multi-cursor editing.
 - **VS Code-style editing.** Shift+motion keys select, `Ctrl+C/X/V` copy, cut and paste, `Ctrl+Z` undoes and `Ctrl+S` saves. `Alt+c` toggles comments on the selection or the current line, in the comment syntax of the language under the cursor (`//` inside an HTML `<script>` block, `--` in a Lua code fence). Alt+h/j/k/l move the cursor without leaving Insert mode, `Alt+u` escapes, and `Alt+b` / `Alt+Backspace` delete backwards without dropping to Normal mode. On the command line and in input prompts, `Alt+u` / `Alt+j` cancel, and the cursor, word-delete and paste keys work as in Insert mode.
 
 ### Keymaps
@@ -240,10 +243,10 @@ See [Zsh and shell tools](#zsh-and-shell-tools-dnf-and-git) at the end of this f
 
 | Part | Contents |
 | --- | --- |
-| Prompt | Powerlevel10k instant prompt, kept at the very top, then `/etc/zshrc` (see [Startup order](#startup-order)) |
+| Prompt | Powerlevel10k instant prompt, kept at the very top, then `/etc/zshrc` without its two slowest scripts (see [Startup order](#startup-order)) |
 | Environment | `PATH` (`~/.local/bin`, `~/go/bin`, `~/.cargo/bin`), build defaults (see [Builds](#builds)), the Oh My Zsh variables (`ZSH`, `ZSH_CUSTOM`, `ZSH_CACHE_DIR`) pointed at antidote's clone, `EDITOR` / `VISUAL` set to `nvim` |
 | History and options | 50,000 entries in `~/.zsh_history`, shared across terminals, duplicates removed, secret-looking commands never written (see below), `AUTO_CD`, `AUTO_PUSHD`, no beep |
-| Plugins | Loaded by antidote from `~/.zsh_plugins.txt`: Oh My Zsh's library, its `git` plugin, `fzf-tab`, `zsh-autosuggestions` (async), Oh My Zsh's `sudo`, `copypath` and `copyfile`, `fast-syntax-highlighting` and Powerlevel10k, plus `zsh-completions` on `fpath`. antidote is autoloaded and only runs when the list changes; otherwise the shell sources the compiled static file `~/.zsh_plugins.zsh`. Oh My Zsh's magic functions (`url-quote-magic`, `bracketed-paste-magic`) are off. |
+| Plugins | Loaded by antidote from `~/.zsh_plugins.txt`: Oh My Zsh's library, its `git` plugin, `fzf-tab`, `zsh-autosuggestions` (async, with its widgets bound once at the first prompt), Oh My Zsh's `sudo`, `copypath` and `copyfile`, `fast-syntax-highlighting` and Powerlevel10k, plus `zsh-completions` on `fpath`. antidote is autoloaded and only runs when the list changes; otherwise the shell sources the compiled static file `~/.zsh_plugins.zsh`. Oh My Zsh's magic functions (`url-quote-magic`, `bracketed-paste-magic`) are off. |
 | fzf | `fd` as the file source, `bat` and `eza` previews, and the fzf key bindings loaded through `_cache_eval` |
 | Aliases | Modern CLI replacements and shortcuts (see below) |
 | Completion | Case-insensitive and partial matching, fzf-tab renders the menu, completions and the completion dump (`ZSH_COMPDUMP`) kept in `~/.cache/zsh` instead of `$HOME`. `compinit` rescans `fpath` (without the `compaudit` permission scan) only when one of its directories changed since the dump was written, and otherwise loads the dump as is |
@@ -251,7 +254,8 @@ See [Zsh and shell tools](#zsh-and-shell-tools-dnf-and-git) at the end of this f
 | Bytecode | `~/.zshrc` and `~/.p10k.zsh` are compiled with `zcompile` whenever they change |
 | Tooling | `pnpm` on `PATH`, the DNS mode helpers, the `uv` wrapper, `upall` and `clone` |
 | Key bindings | `Alt+j` / `Alt+k` history search |
-| zoxide | Initialised last, replacing `cd` |
+| zoxide | Initialised after everything else that defines commands, replacing `cd` |
+| Tool paths | OpenCode's `bin` and the Vite+ environment (Node.js, pnpm and `vp` with its completion) |
 
 `_cache_eval` caches the output of slow `eval "$(tool init)"` calls (fzf, zoxide) under `~/.cache/zsh` and regenerates it when the tool's binary changes. This keeps startup fast.
 
@@ -264,15 +268,23 @@ See [Zsh and shell tools](#zsh-and-shell-tools-dnf-and-git) at the end of this f
 | `MAKEFLAGS=-jN`, `CMAKE_BUILD_PARALLEL_LEVEL=N` | `make` and `cmake --build` use every CPU thread (N is read from `/proc/cpuinfo`). Pass `make -j1` for a Makefile that can't build in parallel. |
 | `CMAKE_GENERATOR=Ninja` | New CMake build directories use Ninja. Existing ones keep the generator they were configured with. |
 | `CMAKE_{C,CXX,CUDA}_COMPILER_LAUNCHER=ccache` | CMake compiles go through ccache, including CUDA. `gcc`, `cc`, `c++` and `clang` already do everywhere through Fedora's `/usr/lib64/ccache` wrappers on `PATH`. |
+| `SCCACHE_CACHE_SIZE=20G` | Room for sccache's cache of Rust crates, instead of its default 10 GB. `~/.config/sccache/config` sets the same limit for servers started outside a shell (see [Rust toolchain](#rust-toolchain-rustup-and-cargo)). |
 | `COMPILER_PATH=/usr/libexec/mold` | Links run by `gcc`, `clang` and `nvcc` use mold (that directory holds only an `ld` that is mold). `-fuse-ld=bfd` still picks GNU ld. The system `ld` stays GNU ld, so kernel-module builds such as `akmod-nvidia` are unaffected. |
 
 Each setting is skipped when its tool is missing. Check the caches with `ccache -s` and `sccache --show-stats`.
 
 ### Startup order
 
-Fedora's `/etc/zshrc` sources every `/etc/profile.d` script in each new terminal, which takes about 45 ms (mostly `modules.sh` and `flatpak.sh`). zsh normally runs it before `~/.zshrc`, so the instant prompt could not appear until it finished.
+Fedora's `/etc/zshrc` sources every `/etc/profile.d` script in each new terminal, which takes 45–60 ms, about 35 ms of it in `modules.sh` and `flatpak.sh`. zsh normally runs it before `~/.zshrc`, so the instant prompt could not appear until it finished.
 
-In interactive non-login shells, `zshenv` sets `NO_GLOBAL_RCS` so zsh skips `/etc/zshrc`, and `zshrc` sources it itself, unchanged, right after drawing the instant prompt. The prompt appears in about 5 ms instead of about 60 ms. The shell finishes setting up at about the same time, and anything typed meanwhile runs once it is ready. `/etc/zshrc` and `/etc/profile.d` are read live, so distribution updates still apply, and the resulting functions, aliases, key bindings, options and environment are the same as with the normal order. Login shells (SSH, console) keep the normal order.
+In interactive non-login shells, `zshenv` sets `NO_GLOBAL_RCS` so zsh skips `/etc/zshrc`, and `zshrc` runs it itself, right after drawing the instant prompt. The prompt appears in about 5 ms instead of about 60 ms, and anything typed meanwhile runs once the shell is ready. `/etc/zshrc` and `/etc/profile.d` are read live, so distribution updates still apply.
+
+Two scripts are left out of that run:
+
+- `flatpak.sh` only adds Flatpak's folders to `XDG_DATA_DIRS`, which the desktop session has already done.
+- `modules.sh` sets up Environment Modules. `module` and `ml` are small stand-ins that load it the first time either one is used.
+
+Aliases, functions, key bindings and environment are otherwise the same as with the normal order. Login shells (SSH, console) keep the normal order and run every script. If a future `/etc/zshrc` words its loop differently, nothing is skipped and all the scripts run again.
 
 Without `zshenv`, zsh simply runs `/etc/zshrc` first as usual.
 
@@ -280,9 +292,10 @@ Without `zshenv`, zsh simply runs `/etc/zshrc` first as usual.
 
 | Name | Description |
 | --- | --- |
-| `ls`, `ll`, `la`, `lt` | `eza` with icons (`--icons=auto`; `ll` adds git status, `lt` is a two-level tree). Needs `eza`. |
+| `ll`, `la`, `lt` | `eza` with icons (`--icons=auto`; `ll` adds git status, `lt` is a two-level tree). Needs `eza`. `ls` stays the normal `ls`. |
 | `cat`, `bcat` | `bat` without a pager. `man` pages also render through `bat`. Needs `bat`. |
 | `grep` | Runs on `rg -uuu` whenever rg can give grep's result, including in pipes, and on GNU grep otherwise (see [grep](#grep)). Needs `rg`. |
+| `rg` | Plain ripgrep, except that it never waits for input from a socket (see [grep](#grep)) |
 | `v`, `vim` | `nvim` |
 | `lg` | `lazygit` |
 | `icat` | Show an image in the terminal through `kitten icat`, or `chafa` as a fallback |
@@ -299,7 +312,7 @@ Without `zshenv`, zsh simply runs `/etc/zshrc` first as usual.
 | `dnsstatus` | Show the active DNS mode and time a lookup |
 | `uv add <pkg>` | Outside any project, first creates a bare `pyproject.toml`, then runs the normal `uv add`. Everything else passes straight through. |
 | `uv run <name>` | Runs `<name>.py` when `<name>` is not a file, a command on `PATH` or a project script, so `uv run Q10` runs `Q10.py` |
-| `upall` | Updates every tool the setup uses, in turn, and lists any step that failed: `dnf`, the Go toolchain, `gup` (building the Go tools for x86-64-v3), Node.js and pnpm through Vite+ (when `vp` is installed), the global pnpm packages (`--latest`), the `tsgo` link to TypeScript 7's native binary, `rustup`, `cargo install-update`, texlab (from its GitHub releases), `uv tool` (including ty), the compiled black build, duckdb, Claude Code, OpenCode, Codex, antidote and the Zsh plugins, and `flatpak` |
+| `upall` | Updates every tool the setup uses, in turn, and lists any step that failed: `dnf`, the Go toolchain, `gup` (building the Go tools for x86-64-v3), Node.js and pnpm through Vite+ (when `vp` is installed), the global pnpm packages (`--latest`), the `tsgo` link to TypeScript 7's native binary, `rustup`, `cargo install-update`, texlab (from its GitHub releases), uv's own Pythons, `uv tool` (including ty), the compiled black build, duckdb, Claude Code, OpenCode, Codex, antidote and the Zsh plugins, the Neovim plugins and treesitter parsers (this rewrites `lazy-lock.json`), and `flatpak` |
 | `clone <repo>` | `git clone`, then `cd` into the result. Takes a URL, `owner/repo`, or a bare name for `github.com/Aniruddhraam/<repo>`; extra arguments go to `git clone`. |
 
 The DNS helpers rewrite `/etc/resolv.conf` with `sudo`. They assume `dnscrypt-proxy` runs in both modes and only the resolver file changes.
@@ -312,8 +325,9 @@ The DNS helpers rewrite `/etc/resolv.conf` with `sudo`. They assume `dnscrypt-pr
 - Patterns: basic and `-E` regexes are rewritten into rg syntax, so `\|`, `\(` and `\{` stay operators and bare `|`, `(` and `{` stay literal. Back-references, `[[]`-style brackets, GNU-only escapes and newline-separated pattern lists use GNU grep.
 - At the terminal, rg adds smart case and its grouped, line-numbered output. With no file and the terminal as input, it searches the current directory instead of waiting for input.
 - Piped or captured output stays plain grep lines with grep's case rules, and rg's "binary file matches" notice goes to stderr, as grep's does.
+- `grep` and `rg` ignore stdin when it is a socket. Claude Code leaves a silent one there when a command contains a heredoc, and a search without a path would otherwise wait on it forever. `rg` then searches the current directory, and `grep` sees empty input. Pipes and redirected files work as usual.
 
-Scripts never see the function. Use `command grep` for GNU grep at the prompt.
+Scripts never see these functions. Use `command grep` for GNU grep at the prompt.
 
 ### History filter
 
@@ -366,7 +380,7 @@ The config prefers compiled tools over Neovim's built-in or scripted equivalents
 | antidote static file, `fast-syntax-highlighting` | Oh My Zsh's loader, `zsh-syntax-highlighting` | Plugins load from one compiled file, and highlighting is faster | Zsh startup and typing |
 | mypyc-compiled `black` | Pure-Python `black` | About 1.6x faster per format. `upall` builds it with mypyc when PyPI has no compiled wheel for the system Python | Python formatting |
 | `black`, `jupytext` via `uv` | `pip` installs | Isolated tool environments, installed in seconds | Python formatting and notebooks |
-| `magick` | `convert` (ImageMagick 6) | Current ImageMagick 7 CLI | image.nvim |
+| `magick` | `convert` (ImageMagick 6) | Current ImageMagick 7 CLI | Image viewer (`lua/vim_img.lua`) |
 | `mold` | GNU ld, rust-lld | A parallel linker, much faster on large binaries | C, C++, CUDA and Rust links (see [Builds](#builds)) |
 | `ccache`, `sccache` | Uncached compiles | Repeat compiles of unchanged sources come from a cache: ccache for C, C++ and CUDA, sccache for Rust crates | C/C++/CUDA builds, Cargo builds and `cargo install` |
 | Ninja | Make, for CMake projects | Faster dependency scanning and full parallelism by default | CMake builds |
@@ -425,6 +439,13 @@ rustflags = ["-C", "link-arg=-fuse-ld=mold"]
 
 sccache skips incremental crates (your own crate in debug builds), so it speeds up dependencies and `cargo install`.
 
+Its server keeps the cache limit it started with. One started outside a shell, such as by rust-analyzer in a Neovim opened from the desktop, doesn't see the `SCCACHE_CACHE_SIZE` that `zshrc` sets, so give it the same 20 GB in `~/.config/sccache/config`, then run `sccache --stop-server`:
+
+```toml
+[cache.disk]
+size = 21474836480 # 20 GiB
+```
+
 texlab stopped publishing to crates.io at 4.3.2, so it is built from its latest GitHub release tag instead; `upall` rebuilds it whenever a newer release appears. `cargo binstall` (if installed) downloads prebuilt binaries instead of compiling: `cargo binstall taplo-cli pqrs`. `pqrs` is optional and only used to preview parquet files. Make sure `~/.cargo/bin` is on `PATH`. The config prepends it automatically.
 
 ### Go tools (`go install` and `gup`)
@@ -445,7 +466,7 @@ GOAMD64=v3 gup update      # update all of them to the latest release, built for
 
 ### JavaScript tooling (`pnpm`)
 
-Install `pnpm` first (`dnf install pnpm`, or the [standalone script](https://pnpm.io/installation)), run `pnpm setup` once, then:
+This setup gets Node.js and `pnpm` from [Vite+](https://viteplus.dev), which `upall` keeps current. Without it, install `pnpm` with `dnf install pnpm` or the [standalone script](https://pnpm.io/installation). Run `pnpm setup` once, then:
 
 ```sh
 pnpm add -g typescript oxlint oxfmt
