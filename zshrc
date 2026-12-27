@@ -5,13 +5,26 @@ if [[ -r "${XDG_CACHE_HOME:-$HOME/.cache}/p10k-instant-prompt-${(%):-%n}.zsh" ]]
   source "${XDG_CACHE_HOME:-$HOME/.cache}/p10k-instant-prompt-${(%):-%n}.zsh"
 fi
 
-# Run /etc/zshrc (and with it every /etc/profile.d script) now that the instant prompt
-# is on screen; ~/.zshenv held it back. It's sourced live, so Fedora updates still apply.
+# Run /etc/zshrc (and with it the /etc/profile.d scripts) now that the instant prompt is on
+# screen; ~/.zshenv held it back. It's read live, so Fedora updates still apply. Two slow scripts
+# (about 35 ms) are left out: flatpak.sh, whose XDG_DATA_DIRS the desktop session already has, and
+# modules.sh, which the first `module` or `ml` command loads.
 if (( ${+_defer_global_zshrc} )); then
   unset _defer_global_zshrc
   setopt GLOBAL_RCS
-  [[ -r /etc/zshrc ]] && source /etc/zshrc
+  if [[ -r /etc/zshrc ]]; then
+    _rc="$(</etc/zshrc)"
+    eval "${_rc/. \$i/case \$i in */modules.sh|*/flatpak.sh) ;; *) . \$i ;; esac}"
+    unset _rc
+    if [[ -r /etc/profile.d/modules.sh ]]; then
+      module ml() { unfunction module ml; source /etc/profile.d/modules.sh; $0 "$@" }
+    fi
+  fi
 fi
+
+# Ghostty itself runs on the Intel GPU (gpu.conf, a drop-in of its systemd unit). Programs started
+# from the shell choose their GPU as usual.
+unset __EGL_VENDOR_LIBRARY_FILENAMES
 
 # If you come from bash you might have to change your $PATH.
 export PATH="$HOME/.local/bin:$HOME/go/bin:$HOME/.cargo/bin:$PATH"
@@ -119,8 +132,8 @@ _hist_filter() {
 }
 autoload -Uz add-zsh-hook && add-zsh-hook zshaddhistory _hist_filter
 
-# Autosuggestions: async non-blocking search, skip long paste buffers, and bind widgets once at
-# the end of zshrc instead of re-wrapping every ZLE widget before every prompt.
+# Autosuggestions: async non-blocking search, skip long paste buffers, and bind widgets once, at
+# the first prompt (the plugin does that itself), instead of re-wrapping them before every prompt.
 export ZSH_AUTOSUGGEST_USE_ASYNC=1
 export ZSH_AUTOSUGGEST_MANUAL_REBIND=1
 export ZSH_AUTOSUGGEST_BUFFER_MAX_SIZE=20
@@ -1476,6 +1489,3 @@ export PATH=/home/aniruddh/.opencode/bin:$PATH
 
 # Vite+ bin (https://viteplus.dev)
 . "/home/aniruddh/.config/vite-plus/env"
-
-# Bind zsh-autosuggestions widgets once after fzf, zoxide, and custom ZLE widgets are registered.
-(( $+functions[_zsh_autosuggest_bind_widgets] )) && _zsh_autosuggest_bind_widgets
