@@ -235,6 +235,7 @@ fi
 #   - at the terminal rg adds smart case and its grouped, line-numbered output; piped or
 #     captured output stays plain grep-style lines with grep's case sensitivity.
 #   - no file and stdin is the terminal: rg searches the current directory instead of waiting.
+#   - no file and stdin is a socket: nothing will ever arrive, so it is read as empty (see rg below).
 
 # Rewrite a POSIX basic (bre) or extended (ere) regex into rg syntax in $REPLY; return 1 if the
 # meaning can't be kept exactly.
@@ -429,8 +430,17 @@ _grep_rg_argv() {
   reply=("${engine[@]}" "${flags[@]}" "${eargs[@]}" -- "${paths[@]}")
 }
 
+# Claude Code leaves stdin connected to a silent socket when a command contains a heredoc. rg and
+# grep without a path then read it forever. With /dev/null instead, rg searches the current
+# directory as it does at the terminal. Pipes and redirected files are not sockets: unchanged.
+unalias rg 2>/dev/null
+rg() {
+  if [[ -S /dev/stdin ]]; then command rg "$@" </dev/null; else command rg "$@"; fi
+}
+
 unalias grep 2>/dev/null
 grep() {
+  if [[ -S /dev/stdin ]]; then grep "$@" </dev/null; return; fi
   if (( $+commands[rg] )) && _grep_rg_argv "$@"; then
     if [[ -t 1 ]]; then
       command rg "${reply[@]}"
