@@ -6436,7 +6436,7 @@ vim.api.nvim_create_autocmd("TermOpen", {
     wo.list = false
     wo.cursorline = false
     wo.scrolloff = 0
-    vim.bo[args.buf].scrollback = 100000
+    vim.bo[args.buf].scrollback = 10000 -- 100000 made heavy output about 2.6 times slower
     -- Neovim leaves Terminal mode on every click the program does not read itself, and typed keys
     -- are then Normal-mode commands. So each mouse action goes back to the prompt when the button
     -- is released, except while the view is scrolled back.
