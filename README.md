@@ -53,9 +53,9 @@ lazy.nvim bootstraps itself on first launch and installs the plugins. Run `:chec
 
 - Neovim 0.13 or newer, and `git`
 - A [Nerd Font](https://www.nerdfonts.com) set in the terminal
-- [`fzf`](https://github.com/junegunn/fzf) and [`fd`](https://github.com/sharkdp/fd) (fuzzy finding and directory browsing)
-- A C compiler (treesitter parsers)
-- Optional: `lazygit`, ImageMagick (`magick`) for images, `jupytext` / `jupyter` for notebooks, `duckdb` (or `pqrs` / `parquet-tools`) for previewing data files, LibreOffice (`soffice`) for `.docx` previews
+- [`fzf`](https://github.com/junegunn/fzf), [`fd`](https://github.com/sharkdp/fd) and [`rg`](https://github.com/BurntSushi/ripgrep) (fuzzy finding, directory browsing and text search)
+- `tree-sitter-cli`, a C compiler, `tar` and `curl` (treesitter parsers)
+- Optional: `lazygit`, ImageMagick (`magick`) for images, `jupytext` / `jupyter` for notebooks, `duckdb` (or `pqrs` / `parquet-tools`) for previewing parquet files, LibreOffice (`soffice`) for `.docx` previews
 
 See [Installing dependencies (Linux)](#installing-dependencies-linux) at the end of this file for the exact commands, which pick the fastest install source for each tool on Fedora.
 
@@ -127,7 +127,7 @@ Most plugins load lazily, on a command, key, filetype, or `VeryLazy`. `pdfprevie
 - **Rust comments.** Enter or `o` on a line that ends in a comment, such as `println!("hi"); // note`, starts a normal line at the code's indent instead of another `//` under the first one. Lines that start with `//`, `///` or `//!` still continue the comment.
 - **Images.** Image files open as pictures, and Molten plots and local Markdown images show inline, through the Kitty graphics protocol. Formats other than PNG are converted with ImageMagick. An image that is partly scrolled out of view is hidden until it fits again.
 - **PDF and Word documents.** PDFs render page by page inside the buffer through the Kitty graphics protocol: `j`/`k` scroll, `h`/`l` pan, `+`/`-` zoom, `0` fits the width, `{n}G` jumps to a page and `q` closes. A `.docx` file offers to convert to PDF with LibreOffice for the same preview, or to open in the OS viewer. This needs a terminal that supports the Kitty graphics protocol, such as Ghostty.
-- **Binary and large files.** Known binary types open in the OS viewer, and data files (parquet and similar) show a text preview. Unknown binaries are refused after a NUL-byte check. Files over 2 MB skip syntax, treesitter and LSP.
+- **Binary and large files.** Media, archives, `.xlsx` and `.pptx` files open in the OS viewer. Parquet, `.feather`, `.npy`, `.sqlite` and `.db` files show a text preview when a tool for them is installed (see [Optional tools](#optional-tools)). Compiled files and model weights (`.so`, `.exe`, `.pt`, `.onnx` and similar), other data files, and unknown binaries (found by a NUL-byte check) are refused with a notice. Files over 2 MB skip syntax, treesitter and LSP.
 - **External changes.** Neovim's built-in `autoread` watcher picks up files changed or deleted on disk. A changed file reloads with a notification, and a deleted one stays open in memory, without the blocking E211 prompt.
 - **Terminal buffers.** Terminals hide editor chrome and keep 10,000 lines of scrollback. A mouse drag, double-click or triple-click selects and copies to the system clipboard, then returns to the prompt unless the view is scrolled back. Terminals always reopen ready to type. Hold Shift while dragging to use Ghostty's own selection instead.
 - **Links.** `gx` (built into Neovim) opens the URL, file path or LSP document link under the cursor with the system's default app. `Ctrl+Click` is Neovim 0.13's own mapping: it adds or removes a cursor for multi-cursor editing.
@@ -184,6 +184,7 @@ Search is literal by default: `/` (and `?` in Visual mode) are prefixed with `\V
 | `:Format` | Format the buffer or visual selection |
 | `:ConformErrors` | Load recent formatter errors into quickfix |
 | `:FormatConfigs[!]` | List the project's formatter configs and the one this buffer uses (`!` rescans first) |
+| `:PythonTools` | Show the Python type checkers and linters this buffer uses |
 | `:AsyncDelete [path]` | Delete a file or folder in the background |
 | `:CleanDeletedBuffers` | Close unmodified buffers whose file was deleted on disk |
 | `:ClearProjects` | Remove the legacy project history file |
@@ -244,7 +245,7 @@ See [Zsh and shell tools](#zsh-and-shell-tools-dnf-and-git) at the end of this f
 | Part | Contents |
 | --- | --- |
 | Prompt | Powerlevel10k instant prompt, kept at the very top, then `/etc/zshrc` without its two slowest scripts (see [Startup order](#startup-order)) |
-| Environment | `PATH` (`~/.local/bin`, `~/go/bin`, `~/.cargo/bin`), build defaults (see [Builds](#builds)), the Oh My Zsh variables (`ZSH`, `ZSH_CUSTOM`, `ZSH_CACHE_DIR`) pointed at antidote's clone, `EDITOR` / `VISUAL` set to `nvim` |
+| Environment | `PATH` (`~/.local/bin`, `~/go/bin`, `~/.cargo/bin`, CUDA's and OpenMPI's `bin`), OpenMPI's libraries on `LD_LIBRARY_PATH`, build defaults (see [Builds](#builds)), the Oh My Zsh variables (`ZSH`, `ZSH_CUSTOM`, `ZSH_CACHE_DIR`) pointed at antidote's clone, `EDITOR` / `VISUAL` set to `nvim` |
 | History and options | 50,000 entries in `~/.zsh_history`, shared across terminals, duplicates removed, secret-looking commands never written (see below), `AUTO_CD`, `AUTO_PUSHD`, no beep |
 | Plugins | Loaded by antidote from `~/.zsh_plugins.txt`: Oh My Zsh's library, its `git` plugin, `fzf-tab`, `zsh-autosuggestions` (async, with its widgets bound once at the first prompt), Oh My Zsh's `sudo`, `copypath` and `copyfile`, `fast-syntax-highlighting` and Powerlevel10k, plus `zsh-completions` on `fpath`. antidote is autoloaded and only runs when the list changes; otherwise the shell sources the compiled static file `~/.zsh_plugins.zsh`. Oh My Zsh's magic functions (`url-quote-magic`, `bracketed-paste-magic`) are off. |
 | fzf | `fd` as the file source, `bat` and `eza` previews, and the fzf key bindings loaded through `_cache_eval` |
@@ -358,8 +359,8 @@ keybind = chain=text:\x1b[107;8u
 - `grep` runs on ripgrep where it can (see [grep](#grep)). Call `command grep` when you need GNU grep.
 - Edit the package list in `upall` to match the global `pnpm` packages you keep.
 - Cached `tool init` output lives in `~/.cache/zsh`. Delete a file there to force it to regenerate.
-- The `PNPM_HOME` block holds an absolute path written by the pnpm installer. Change it if the home directory differs.
-- The commented-out options near the top of the file are Oh My Zsh's stock template. The sections after them are headed by `# ====` banners.
+- The `PNPM_HOME` block and the OpenCode and Vite+ lines at the end hold absolute paths written by their installers. Change them if the home directory differs.
+- The commented-out options near the top of the file are Oh My Zsh's stock template. The longer blocks (`extract`, `compress`, `ffmpeg`, bytecode and DNS) are headed by `# ====` banners, the rest by plain comments.
 
 ## Installing dependencies (Linux)
 
@@ -372,10 +373,10 @@ The config prefers compiled tools over Neovim's built-in or scripted equivalents
 | Tool | Replaces | Why it is faster | Used by |
 | --- | --- | --- | --- |
 | `rg` (ripgrep) | `grep`, `:vimgrep` | Multi-threaded, respects `.gitignore`, and skips binary files | fzf-lua text search (`<leader>F`) |
-| `fd` | `find` | Parallel directory walk with sane ignore defaults | Directory and project browsing (`<leader>d`, `<leader>fp`) |
+| `fd` | `find` | Parallel directory walk with sane ignore defaults | File and directory browsing (`<leader>f`, `<leader>d`), formatter config scans |
 | `fzf` | Vimscript/Lua pickers | A compiled Go finder that streams results without building Lua tables | All of fzf-lua |
 | `oxlint` / `oxfmt` | ESLint / Prettier | Rust implementations, usually an order of magnitude faster | JS/TS linting and formatting |
-| `tsgo` (TypeScript 7) | `vtsls`, `typescript-language-server` | TypeScript 7's compiler and language server are a native Go binary. `upall` links it as `~/.local/bin/tsgo`, so it starts without Node. 7.0 has no refactor code actions yet | JS/TS language server |
+| `tsgo` (TypeScript 7) | `vtsls`, `typescript-language-server` | TypeScript 7's compiler and language server are a native Go binary. `upall` links it as `~/.local/bin/tsgo`, so it starts without Node. As of 7.1.2 (December 2026) it has no refactor code actions | JS/TS language server |
 | `ty` | `basedpyright`, `pyright` | A Rust type checker and language server from Astral, installed with `uv tool`, with no Node runtime | Python language server |
 | antidote static file, `fast-syntax-highlighting` | Oh My Zsh's loader, `zsh-syntax-highlighting` | Plugins load from one compiled file, and highlighting is faster | Zsh startup and typing |
 | mypyc-compiled `black` | Pure-Python `black` | About 1.6x faster per format. `upall` builds it with mypyc when PyPI has no compiled wheel for the system Python | Python formatting |
@@ -391,13 +392,13 @@ These are best from the distribution: they are C/C++/Go/Rust binaries built and 
 
 ```sh
 sudo dnf install -y git neovim gcc make \
-    fzf fd-find ripgrep \
+    fzf fd-find ripgrep jq tree-sitter-cli \
     clang clang-tools-extra \
     cmake ninja-build mold ccache sccache \
     ImageMagick
 ```
 
-`clang-tools-extra` provides `clangd` and `clang-format`. Install a Nerd Font separately, from your font package or by unpacking it into `~/.local/share/fonts` and running `fc-cache -f`.
+`clang-tools-extra` provides `clangd` and `clang-format`, and `upall` uses `jq` to read GitHub releases. Install a Nerd Font separately, from your font package or by unpacking it into `~/.local/share/fonts` and running `fc-cache -f`.
 
 ### Zsh and shell tools (`dnf` and `git`)
 
@@ -405,7 +406,7 @@ Package names below are for Fedora and may differ elsewhere.
 
 ```sh
 sudo dnf install -y zsh bat eza zoxide chafa \
-    pigz lbzip2 zstd lz4 lzop brotli p7zip p7zip-plugins
+    pigz lbzip2 zstd lz4 lzop brotli 7zip
 ```
 
 Clone antidote. The first shell then clones Oh My Zsh, the plugins and Powerlevel10k listed in `zsh_plugins.txt`:
@@ -423,7 +424,9 @@ Install Rust with [rustup](https://rustup.rs), then add the components and the C
 ```sh
 rustup component add rust-analyzer rustfmt clippy
 cargo install --locked taplo-cli pqrs
-cargo install --locked --git https://github.com/latex-lsp/texlab --tag v5.26.0 texlab
+cargo install --locked cargo-update   # provides `cargo install-update`, which upall runs
+cargo install --locked --git https://github.com/latex-lsp/texlab \
+    --tag "$(curl -fsSL https://api.github.com/repos/latex-lsp/texlab/releases/latest | jq -r .tag_name)" texlab
 ```
 
 Cache and link every Cargo build with sccache and mold (both from `dnf`, see [System packages](#system-packages-dnf)) through `~/.cargo/config.toml`:
@@ -446,7 +449,7 @@ Its server keeps the cache limit it started with. One started outside a shell, s
 size = 21474836480 # 20 GiB
 ```
 
-texlab stopped publishing to crates.io at 4.3.2, so it is built from its latest GitHub release tag instead; `upall` rebuilds it whenever a newer release appears. `cargo binstall` (if installed) downloads prebuilt binaries instead of compiling: `cargo binstall taplo-cli pqrs`. `pqrs` is optional and only used to preview parquet files. Make sure `~/.cargo/bin` is on `PATH`. The config prepends it automatically.
+texlab stopped publishing to crates.io at 4.3.2, so it is built from its latest GitHub release tag instead, which the command above looks up; `upall` rebuilds it whenever a newer release appears. `cargo binstall` (if installed) downloads prebuilt binaries instead of compiling: `cargo binstall taplo-cli pqrs`. `pqrs` is optional and only used to preview parquet files. Make sure `~/.cargo/bin` is on `PATH`. The config prepends it automatically.
 
 ### Go tools (`go install` and `gup`)
 
@@ -488,7 +491,7 @@ uv tool install ruff           # default Python formatter and linter (black form
 
 Update everything with `upall` (it runs `uv tool upgrade --all`). If `jupytext` is missing, the config falls back to `uvx jupytext` automatically.
 
-`black --version` should say `compiled: yes`. PyPI only has mypyc-compiled black wheels for the Python versions black has released for, and the pure-Python fallback is about 1.6x slower. When the system Python is newer than that (3.15 with black 26.10.1), build the compiled version from source:
+`black --version` should say `compiled: yes`. PyPI only has mypyc-compiled black wheels for the Python versions black has released for, and the pure-Python fallback is about 1.6x slower. If it says `compiled: no`, PyPI has no compiled wheel for the system Python yet, so build the compiled version from source:
 
 ```sh
 HATCH_BUILD_HOOKS_ENABLE=1 MYPYC_OPT_LEVEL=3 MYPYC_DEBUG_LEVEL=0 \
@@ -501,14 +504,14 @@ HATCH_BUILD_HOOKS_ENABLE=1 MYPYC_OPT_LEVEL=3 MYPYC_DEBUG_LEVEL=0 \
 
 - **Java.** `jdtls` and `google-java-format` are only needed for Java work. Download the [Eclipse JDT LS](https://github.com/eclipse-jdtls/eclipse.jdt.ls) release and the [google-java-format](https://github.com/google/google-java-format/releases) jar, and put wrapper scripts named `jdtls` and `google-java-format` on `PATH`.
 - **Document previews.** `.docx` files are converted to PDF with LibreOffice: `sudo dnf install -y libreoffice-writer` provides `soffice`.
-- **Data previews.** `duckdb` is the preferred previewer for parquet and other data files. Install the CLI with its official script (`curl https://install.duckdb.org | sh`), which links it into `~/.local/bin`; `upall` reruns it when a newer release is out. The config falls back to `pqrs`, then `parquet-tools`.
+- **Data previews.** `duckdb` is the preferred previewer for parquet files. Install the CLI with its official script (`curl https://install.duckdb.org | sh`), which links it into `~/.local/bin`; `upall` reruns it when a newer release is out. The config falls back to `pqrs`, then `parquet-tools`, then Python with `pyarrow` and `pandas`. The other previews need `python3` with the same two packages (`.feather`) or `numpy` (`.npy`), and `sqlite3` (`.sqlite`, `.db`; the schema only).
 
 ### Verify
 
 ```sh
-for t in nvim git zsh fzf fd rg bat eza zoxide lazygit magick soffice clangd clang-format \
+for t in nvim git tree-sitter jq zsh fzf fd rg bat eza zoxide lazygit magick soffice clangd clang-format \
          rust-analyzer rustfmt gopls gofmt dlv texlab taplo \
-         tsgo ty oxlint oxfmt black jupytext; do
+         tsgo ty ruff oxlint oxfmt black jupytext; do
   command -v "$t" >/dev/null && echo "ok      $t" || echo "MISSING $t"
 done
 ```

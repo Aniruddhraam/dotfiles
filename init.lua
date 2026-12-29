@@ -3912,8 +3912,9 @@ end
 
 -- TypeScript / JavaScript: TypeScript 7's native language server (`tsc --lsp`). pnpm's `tsc` is
 -- a Node script that execs the native binary, so `upall` links that binary as ~/.local/bin/tsgo
--- and the server starts without Node (plain `tsc` is the fallback). TypeScript 7.0's server has
--- no refactor code actions yet (extract, move to file, convert export, infer return type).
+-- and the server starts without Node (plain `tsc` is the fallback). As of 7.1.2 (December 2026)
+-- the server has no refactor code actions (extract, move to file, convert export, infer return
+-- type).
 vim.lsp.config("tsgo", {
   cmd = { vim.fn.executable("tsgo") == 1 and "tsgo" or "tsc", "--lsp", "--stdio" },
   -- Bound the Go runtime's heap spikes and keep goroutines on fast P-cores on this hybrid CPU.

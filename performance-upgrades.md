@@ -32,7 +32,7 @@ On 2026-12-28, skipping the two `/etc/profile.d` scripts and the second widget b
 
 Notes:
 
-- TypeScript 7.0's server has no refactor code actions yet (extract, move to file, convert export, infer return type).
+- As of 7.1.2 (December 2026), TypeScript 7's server has no refactor code actions (extract, move to file, convert export, infer return type).
 - The system `ld` stays GNU ld through `alternatives`. `akmod-nvidia` builds the NVIDIA kernel module with plain `ld`, and mold isn't built for kernel and module linking, so mold is only the default for links that `gcc`, `clang`, `nvcc` and Cargo run.
 - `core.fsmonitor` starts a small inotify daemon per repository the first time `git status` runs there, and the daemon keeps running. lazy.nvim and antidote run git in every plugin checkout when they check for updates, which on 2026-11-11 had left 46 daemons running (about 500 threads and 250 MB), 45 of them in plugin checkouts. `includeIf` rules in `~/.gitconfig` now load `~/.config/git/no-fsmonitor.gitconfig` (`core.fsmonitor = false`) for `~/.local/share/nvim/lazy/`, `~/.cache/antidote/` and `~/.antidote/`, so only repositories you work in get a daemon. Turn it off for one more repository with `git config core.fsmonitor false`, and stop its running daemon with `git fsmonitor--daemon stop`.
 
@@ -108,31 +108,36 @@ To undo the dm-crypt flags, run `sudo cryptsetup refresh --allow-discards --pers
 
 ## Network
 
-These changes were applied between 2026-11-04 and 2026-11-11, all outside this repo (root files and NetworkManager profiles). The numbers come from short tests in those sessions, so treat them as rough.
+These changes were applied between 2026-11-04 and 2026-11-23, all outside this repo (root files and NetworkManager profiles). The numbers come from short tests in those sessions, so treat them as rough.
 
 | Change | Replaces | Where | Measured effect |
 | --- | --- | --- | --- |
 | TCP congestion control BBR | CUBIC, the kernel default | `/etc/sysctl.d/90-congested-wifi.conf`, `/etc/modules-load.d/tcp-bbr.conf` | Campus Wi-Fi uploads (4 × 4 MB each way): about the same median (CUBIC 12.6, BBR 12.1 Mbit/s) but steadier (BBR 11.2–12.7, CUBIC 8.6–15.4 Mbit/s) |
 | `tcp_slow_start_after_idle = 0` | The congestion window shrinking after every idle gap | `/etc/sysctl.d/90-congested-wifi.conf` | Not measured on its own; helps bursty traffic such as web browsing |
 | `tcp_wmem` max 32 MB, matching `tcp_rmem` | The 4 MB kernel default | `/etc/sysctl.d/91-tcp-buffers.conf` | None beyond noise, and the send buffer never limited a connection. It's headroom for single uploads to distant, fast servers |
+| `fq` as the default qdisc | `fq_codel` | `/etc/sysctl.d/92-ethernet-tuning.conf` | Not recorded. Paces BBR's packets accurately on Ethernet |
+| UDP/QUIC socket buffer caps of 16 MB (`rmem_max`, `wmem_max`), `netdev_max_backlog = 4096`, `netdev_budget_usecs = 4000` | 4 MB caps and the default receive queue | `/etc/sysctl.d/92-ethernet-tuning.conf` | Not recorded. Headroom for bursts |
+| `tcp_notsent_lowat = 131072`, `tcp_mtu_probing = 1`, `tcp_fastopen = 3` | Kernel defaults | `/etc/sysctl.d/92-ethernet-tuning.conf` | Not recorded. Less unsent data queued in the kernel, recovery from MTU black holes, and TCP Fast Open for clients and servers |
 | Wi-Fi power save off on AC, on every network | The driver default (on) | `/usr/local/sbin/wifi-powersave-ac`, `wifi-powersave-ac.service`, `/etc/udev/rules.d/90-wifi-powersave-ac.rules`, `/etc/NetworkManager/dispatcher.d/90-wifi-powersave-ac` | On campus (2026-11-04, then a per-profile setting): ping to 8.8.8.8 went from ~190 to ~82 ms on average, and spikes from ~1.1 to ~0.5 s. On battery each profile keeps its own setting |
 | Campus profile: `powersave 2`, `band a`, `metered yes` | Power save on, 2.4 GHz allowed, unmetered | NetworkManager profile `AMRITA-BLR-Connect`, my university's enterprise Wi-Fi (WPA-Enterprise, 802.1X with PEAP and MSCHAPv2) | Stays on 5 GHz and keeps power save off on battery too. Metered tells apps to hold back automatic downloads |
 | IPv6 off on the ACT profiles | ACT's IPv6, which has a default route but no address, so every dual-stack connection waited for IPv6 to time out | NetworkManager profiles `Wired connection 1`, `ACTFIBERNET_5G` | New connection to google.com: 218 → 18 ms |
 | dnscrypt-proxy on direct Cloudflare DoH, `cache_min_ttl = 1800` | ODoH through a randomly picked relay (often one in Germany), `cache_min_ttl = 2400` | `/etc/dnscrypt-proxy/dnscrypt-proxy.toml` (backup `dnscrypt-proxy.toml.bak-odoh-2026-11-06`) | Uncached lookups went from ~165 ms to 7–39 ms. CDN sites now answer from servers 2–47 ms away instead of 109–177 ms, and the github.com homepage loads in 144 ms instead of 798 ms. The trade-off is that Cloudflare sees your IP address |
 
-**BBR and CUBIC.** Both are TCP congestion-control algorithms, which decide how fast this laptop sends data. CUBIC, the Linux default, keeps speeding up until a packet is lost, then cuts its rate by about 30%. On Wi-Fi, packets are also lost to radio interference, not only to congestion, so CUBIC slows down when it doesn't need to. BBR measures the path's bandwidth and round-trip time and paces packets at that rate, so a random loss doesn't make it back off. It only changes what this laptop sends (uploads and requests). Downloads follow the server's algorithm. The qdisc stays `fq_codel`: BBR paces on its own, and the Wi-Fi stack (mac80211) has its own fq_codel.
+**BBR and CUBIC.** Both are TCP congestion-control algorithms, which decide how fast this laptop sends data. CUBIC, the Linux default, keeps speeding up until a packet is lost, then cuts its rate by about 30%. On Wi-Fi, packets are also lost to radio interference, not only to congestion, so CUBIC slows down when it doesn't need to. BBR measures the path's bandwidth and round-trip time and paces packets at that rate, so a random loss doesn't make it back off. It only changes what this laptop sends (uploads and requests). Downloads follow the server's algorithm. The default qdisc is `fq`, which paces BBR's packets on Ethernet. Wi-Fi doesn't use it: the Wi-Fi stack (mac80211) has its own fq_codel, and BBR paces on its own there.
 
 **Home wired connection.** At home on ACT, the laptop uses a Realtek RTL8156B USB 2.5 GbE adapter (`enp0s13f0u4`). It links at 1 Gbit/s because the router port is gigabit, and measured ~650 Mbit/s each way with 6 ms average ping under load. NetworkManager prefers it (route metric 100) over Wi-Fi (600), which stays connected as a fallback.
 
 Left as is:
 
-- **Ethernet adapter tuning** (ring buffers, offloads, interrupt coalescing, jumbo frames): 0 errors and no bufferbloat, so there's nothing to gain.
+- **Ethernet adapter settings** (ring buffers, offloads, interrupt coalescing, jumbo frames): 0 errors and no bufferbloat, so there's nothing to gain.
 - **Bufferbloat and QoS on home Wi-Fi** (Excitel: ping under load 16 ms average, 67 ms max): only the router can fix these, for example with SQM/cake on your own router.
 
 Check the current state:
 
 ```sh
 sysctl net.ipv4.tcp_congestion_control net.ipv4.tcp_slow_start_after_idle net.ipv4.tcp_wmem
+sysctl net.core.default_qdisc net.core.rmem_max net.core.wmem_max net.core.netdev_max_backlog net.core.netdev_budget_usecs
+sysctl net.ipv4.tcp_notsent_lowat net.ipv4.tcp_mtu_probing net.ipv4.tcp_fastopen
 iw dev wlo1 get power_save
 nmcli -g ipv6.method con show "Wired connection 1"
 rg '^(server_names|doh_servers|odoh_servers|cache_min_ttl)' /etc/dnscrypt-proxy/dnscrypt-proxy.toml
@@ -141,9 +146,19 @@ rg '^(server_names|doh_servers|odoh_servers|cache_min_ttl)' /etc/dnscrypt-proxy/
 Redo on another machine:
 
 ```sh
-# BBR, no slow start after idle, 32 MB max send buffer
+# BBR, no slow start after idle, 32 MB max send buffer, fq and the Ethernet tuning
 printf 'net.ipv4.tcp_congestion_control = bbr\nnet.ipv4.tcp_slow_start_after_idle = 0\n' | sudo tee /etc/sysctl.d/90-congested-wifi.conf
 echo 'net.ipv4.tcp_wmem = 4096 16384 33554432' | sudo tee /etc/sysctl.d/91-tcp-buffers.conf
+sudo tee /etc/sysctl.d/92-ethernet-tuning.conf <<'EOF'
+net.core.default_qdisc = fq
+net.core.rmem_max = 16777216
+net.core.wmem_max = 16777216
+net.core.netdev_max_backlog = 4096
+net.core.netdev_budget_usecs = 4000
+net.ipv4.tcp_notsent_lowat = 131072
+net.ipv4.tcp_mtu_probing = 1
+net.ipv4.tcp_fastopen = 3
+EOF
 echo tcp_bbr | sudo tee /etc/modules-load.d/tcp-bbr.conf
 sudo modprobe tcp_bbr && sudo sysctl --system
 
@@ -159,7 +174,7 @@ nmcli con mod ACTFIBERNET_5G ipv6.method disabled
 # route under [anonymized_dns], then: sudo systemctl restart dnscrypt-proxy
 ```
 
-To undo them: delete the two `sysctl.d` files and `tcp-bbr.conf` and reboot. Set `ipv6.method auto` on the two ACT profiles. Copy the dnscrypt backup back and restart dnscrypt-proxy. Delete the four power-save files listed above.
+To undo them: delete the three `sysctl.d` files (`90-`, `91-` and `92-`) and `tcp-bbr.conf` and reboot. Set `ipv6.method auto` on the two ACT profiles. Copy the dnscrypt backup back and restart dnscrypt-proxy. Delete the four power-save files listed above.
 
 ## Suggested next
 
