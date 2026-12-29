@@ -3635,6 +3635,16 @@ require("lazy").setup({
       },
       checkbox = { enabled = true },
       bullet = { enabled = true },
+      -- Scratch buffers (the `?` shortcuts sheet, hover windows) are only read, so the cursor line
+      -- stays rendered too instead of switching to its Markdown source.
+      overrides = {
+        buftype = {
+          nofile = {
+            anti_conceal = { enabled = false },
+            win_options = { concealcursor = { rendered = "nvc" } },
+          },
+        },
+      },
     },
     keys = {
       { "<leader>mp", "<cmd>RenderMarkdown toggle<CR>", ft = "markdown", desc = "Toggle Markdown Render" },
@@ -3823,8 +3833,9 @@ require("lazy").setup({
           ["dap-repl"] = true, dapui_scopes = true, dapui_breakpoints = true,
           dapui_stacks = true, dapui_watches = true, dapui_console = true,
         },
+        -- The shortcuts sheet's tables fill the window; the bar would cover their right edge.
         when = function(ctx)
-          return vim.b[ctx.bufnr].large_file == true
+          return vim.b[ctx.bufnr].large_file == true or vim.b[ctx.bufnr].shortcuts_sheet == true
         end,
       },
     },
@@ -5484,6 +5495,17 @@ function _G.Toggle_Shortcuts()
     vim.api.nvim_buf_set_name(buf, "shortcuts://Shortcuts.md")
     vim.bo[buf].bufhidden = "hide"
     vim.bo[buf].swapfile = false
+    vim.b[buf].shortcuts_sheet = true -- keeps the scrollbar off (nvim-scrollbar's `exclude.when`)
+    -- No line numbers: table rows that wrap in a narrow pane are drawn as virtual lines, which have
+    -- none, so the column would have gaps. `[0]` limits this to the sheet, not the window's files.
+    vim.api.nvim_create_autocmd("BufWinEnter", {
+      buf = buf,
+      callback = function()
+        local wo = vim.wo[vim.api.nvim_get_current_win()][0]
+        wo.number = false
+        wo.relativenumber = false
+      end,
+    })
 
     local function map(modes, lhs, rhs)
       vim.keymap.set(modes, lhs, rhs, { buf = buf, silent = true, nowait = true, desc = "Shortcuts (read-only)" })

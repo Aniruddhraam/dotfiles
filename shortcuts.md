@@ -2,7 +2,8 @@
 
 Press `?` in Normal mode to open or close this sheet. It is read-only.
 Search it with `/` (then `n` / `N` for the next / previous match), or `<C-f>` for a fuzzy search.
-Close it with `?`, `q` or `<leader>w`. The leader key is `Space`: press it and wait to see every mapping in which-key.
+Close it with `?`, `q` or `<leader>w`.
+The leader key is `Space`: press it and wait to see every mapping in which-key.
 
 ## Files and search
 
@@ -13,9 +14,11 @@ Close it with `?`, `q` or `<leader>w`. The leader key is `Space`: press it and w
 | `<C-f>` | Fuzzy find in the current file |
 | `<leader>d`, `<leader>fd`, `<leader>fb` | Browse directories |
 | `/` | Literal search forward (`\V` is added for you) |
-| `<Esc>` | Clear the search highlight, stop a snippet |
+| `<Esc>` | Clear the search highlight and extra cursors, stop a snippet |
 | `<leader>o` | Open the current file in the OS viewer |
-| `<C-LeftMouse>` | Open the link under the mouse (URL, file, Markdown heading) |
+| `gx` | Open the link under the cursor (URL, file, LSP document link) |
+| `<C-d>` / `<C-u>` | Move down / up half a page |
+| `<C-S-d>` / `<C-S-u>` | Move down / up a quarter page |
 
 ## Projects and sessions
 
@@ -51,6 +54,8 @@ Close it with `?`, `q` or `<leader>w`. The leader key is `Space`: press it and w
 | `gc` / `gcc` | Toggle a comment on a motion or selection / on the line |
 | `gJ` | Join lines (`J` selects instead) |
 | `s` / `S` | Flash jump / Flash treesitter selection |
+| `<C-LeftMouse>` | Add or remove an extra cursor at the click (multi-cursor) |
+| `q`, `Q`, `@` | Disabled, so macros can't start by accident |
 
 ## Selecting
 
@@ -189,6 +194,8 @@ Close it with `?`, `q` or `<leader>w`. The leader key is `Space`: press it and w
 | --- | --- |
 | `:Format` | Format the buffer or visual selection |
 | `:ConformErrors` | Load recent formatter errors into quickfix |
+| `:FormatConfigs[!]` | List the project's formatter configs (`!` rescans first) |
+| `:PythonTools` | Show the Python checkers and linters for this file |
 | `:AsyncDelete [path]` | Delete a file or folder in the background |
 | `:CleanDeletedBuffers` | Close unmodified buffers whose file was deleted on disk |
 | `:ClearProjects` | Remove the legacy project history file |
